@@ -1,0 +1,66 @@
+name: Windows release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release number matching Cargo.toml
+        required: true
+        default: '1.0.0'
+        type: string
+  push:
+    branches: [main]
+    paths: ['src/main.rs']
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ inputs.version || '1.0.0' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test and build
+        shell: pwsh
+        run: |
+          $pkg = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
+          if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$' -or $pkg.version -ne $env:VERSION) { throw 'Version mismatch' }
+          cargo test --release --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --release --locked --features elevated
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Package verified Wintun and Windows executable
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile driver.zip
+          Expand-Archive driver.zip driver
+          $dll = 'driver/wintun/bin/amd64/wintun.dll'
+          if ((Get-FileHash $dll).Hash -ne 'E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE') { throw 'Unexpected Wintun binary' }
+          New-Item -ItemType Directory dist
+          Copy-Item target/release/LumaLAN.exe,README.md,$dll dist
+          Copy-Item driver/wintun/LICENSE.txt dist/Wintun-LICENSE.txt
+          $zip = "LumaLAN-$env:VERSION-windows-x64.zip"
+          Compress-Archive dist/* $zip
+          "$((Get-FileHash $zip).Hash)  $zip" | Set-Content SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            LumaLAN-*.zip
+            SHA256SUMS.txt
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version || '1.0.0' }}
+        run: |
+          gh release create "v$VERSION" LumaLAN-*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Luma LAN $VERSION" --notes "Windows x64. Extract the entire ZIP and run LumaLAN.exe. All players should use the same release. The interface is in Russian. See README.md for English instructions."
