@@ -1,0 +1,1177 @@
+#[path = "resilience.rs"]
+mod resilience;
+use super::*;
+use iroh::{
+    Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey, endpoint::Connection,
+};
+use packets::{Inbox, frames};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU8, Ordering},
+};
+use std::time::Instant;
+use tokio::{
+    sync::mpsc,
+    time::{sleep, timeout},
+};
+type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+const ALPN: &[u8] = b"luma/2.1";
+#[derive(Default, Clone)]
+pub struct Peer {
+    pub name: String,
+    pub ms: u64,
+    pub loss: Option<f32>,
+    pub gap: u64,
+    pub ready: bool,
+}
+#[derive(Default, Clone)]
+pub struct Status {
+    pub diag: BTreeMap<u8, Report>,
+    pub log: VecDeque<String>,
+    pub switches: u64,
+    pub restored: u64,
+    pub congested: u64,
+    pub nat: [String; 4],
+    pub routes: Vec<String>,
+
+    pub note: String,
+    pub my: u8,
+    pub subnet: u8,
+    pub peers: BTreeMap<u8, Peer>,
+    pub drops: u32,
+    pub error: bool,
+    pub roster: Vec<(u8, String)>,
+}
+type View = Arc<Mutex<Status>>;
+fn destination(d: &[u8], net: u8, source: u8) -> Option<u8> {
+    if d.len() < 20
+        || d[0] >> 4 != 4
+        || d[0] & 15 < 5
+        || d.len() != u16::from_be_bytes([d[2], d[3]]) as usize
+        || d[12..15] != [10, 186, net]
+        || d[15] < 1
+        || d[15] > 254
+        || source != 0 && d[15] != source
+    {
+        return None;
+    }
+    if d[16..20] == [255; 4] || (224..=239).contains(&d[16]) {
+        return Some(255);
+    }
+    if d[16..19] != [10, 186, net] || d[19] == 0 {
+        return None;
+    }
+    Some(d[19])
+}
+struct Device(Arc<wintun::Session>);
+impl Drop for Device {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown();
+    }
+}
+async fn attach(router: Router, mut input: mpsc::Receiver<Vec<u8>>, id: u8) -> Res<Device> {
+    let ip = {
+        let mut s = router.view.lock().unwrap();
+        s.note = "Создаём адаптер…".into();
+        format!("10.186.{}.{id}", s.subnet)
+    };
+    let a = tokio::task::spawn_blocking(move || device::adapter(&ip)).await??;
+    let tun = Device(a.clone());
+    let b = a.clone();
+    let r = router.clone();
+    std::thread::spawn(move || {
+        while let Ok(p) = b.receive_blocking() {
+            r.route(p.bytes().to_vec(), 0)
+        }
+    });
+    tokio::spawn(async move {
+        while let Some(d) = input.recv().await {
+            if let Ok(mut p) = a.allocate_send_packet(d.len() as u16) {
+                p.bytes_mut().copy_from_slice(&d);
+                a.send_packet(p);
+            }
+        }
+    });
+    let mut s = router.view.lock().unwrap();
+    s.my = id;
+    s.note = "Адаптер готов".into();
+    Ok(tun)
+}
+fn derive(name: &str, pass: &str) -> [u8; 32] {
+    let mut k = [0; 32];
+    let salt = blake3::hash(name.trim().to_lowercase().as_bytes());
+    argon2::Argon2::default()
+        .hash_password_into(pass.as_bytes(), salt.as_bytes(), &mut k)
+        .unwrap();
+    k
+}
+pub fn subnet(room: &Room) -> u8 {
+    derive(&room.name, &room.password)[0] % 250 + 1
+}
+struct Monitor(tokio::task::JoinHandle<()>);
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+struct Route {
+    online: Arc<AtomicU8>,
+    _monitor: Monitor,
+    ep: Endpoint,
+    addr: EndpointAddr,
+}
+async fn paths(key: [u8; 32], host: bool, online: Arc<AtomicU8>, view: View) -> Res<Vec<Route>> {
+    let mut routes = vec![];
+    for i in 0..4 {
+        routes.push(make_route(key, host, online.clone(), view.clone(), i).await?);
+    }
+    Ok(routes)
+}
+async fn make_route(
+    key: [u8; 32],
+    host: bool,
+    online: Arc<AtomicU8>,
+    view: View,
+    i: usize,
+) -> Res<Route> {
+    let region = ["euc1", "use1", "usw1", "aps1"][i];
+    let id = SecretKey::from_bytes(
+        blake3::keyed_hash(&key, format!("luma21/host/{i}").as_bytes()).as_bytes(),
+    );
+    let relay: RelayUrl = format!("https://{region}-1.relay.n0.iroh-canary.iroh.link./").parse()?;
+    let mut builder = Endpoint::builder()
+        .clear_discovery()
+        .alpns(vec![ALPN.to_vec()])
+        .relay_mode(RelayMode::Custom(RelayMap::from_iter([relay.clone()])));
+    if host {
+        builder = builder.secret_key(id.clone());
+    }
+    let ep = builder.bind().await?;
+    let e = ep.clone();
+    let view2 = view.clone();
+    let o = online.clone();
+    let monitor = tokio::spawn(async move {
+        loop {
+            use iroh::Watcher;
+            if let Some(rep) = e.net_report().get() {
+                let txt = format!(
+                    "UDP4 {}  UDP6 {}  NAT {}",
+                    if rep.udp_v4 { "+" } else { "?" },
+                    if rep.udp_v6 { "+" } else { "?" },
+                    match rep.mapping_varies_by_dest_ipv4 {
+                        Some(true) => "зависит от адреса",
+                        Some(false) => "стабильный",
+                        None => "н/д",
+                    }
+                );
+                view2.lock().unwrap().nat[i] = txt;
+            }
+            if e.addr().relay_urls().next().is_some() {
+                if o.fetch_or(1 << i, Ordering::Relaxed) & (1 << i) == 0 && cfg!(test) {
+                    println!("online {host} {i}");
+                }
+            } else {
+                o.fetch_and(!(1 << i), Ordering::Relaxed);
+            }
+            sleep(Duration::from_secs(2)).await;
+        }
+    });
+    Ok(Route {
+        online,
+        _monitor: Monitor(monitor),
+        ep,
+        addr: EndpointAddr::new(id.public()).with_relay_url(relay),
+    })
+}
+async fn send(c: &Connection, d: &[u8]) -> Res<()> {
+    let mut s = c.open_uni().await?;
+    s.write_all(d).await?;
+    s.finish()?;
+    Ok(())
+}
+async fn read(c: &Connection) -> Res<Vec<u8>> {
+    Ok(c.accept_uni().await?.read_to_end(65536).await?)
+}
+fn proof(k: &[u8; 32]) -> [u8; 32] {
+    *blake3::keyed_hash(k, b"guest access").as_bytes()
+}
+
+use crate::advanced::Options;
+use crate::fec;
+use iroh::{EndpointId, Watcher, endpoint::ConnectionType};
+const REG: [&str; 4] = ["EU", "US-E", "US-W", "AP"];
+type Port = mpsc::Sender<Vec<u8>>;
+type Lane = (u8, usize);
+type Directory = BTreeMap<u8, (String, BTreeMap<usize, EndpointId>, u32)>;
+#[derive(Default, Clone)]
+pub struct Report {
+    pub path: String,
+    pub jitter: f32,
+    pub tx: u64,
+    pub rx: u64,
+    pub saved: u64,
+    pub overhead: u64,
+    pub block: u8,
+    pub samples: VecDeque<(u64, f32, f32)>,
+    pub speed: (u64, u64),
+    speed_base: (u64, u64),
+    pub measured: Option<f64>,
+}
+#[derive(Default, Clone)]
+struct Health {
+    rtt: u64,
+    loss: f32,
+    jitter: f32,
+    kind: &'static str,
+    ready: bool,
+    block: u8,
+}
+impl Health {
+    fn score(&self, gap: u64) -> u32 {
+        (self.rtt as f32
+            + self.jitter * 1.7
+            + self.loss * 10.
+            + (if self.kind == "P2P" { 0. } else { 12. })) as u32
+            + gap.min(5) as u32 * 220
+    }
+}
+struct Path {
+    tx: Port,
+    remote: EndpointId,
+    connection: usize,
+    ack: Instant,
+    h: Health,
+    name: String,
+}
+#[derive(Default)]
+struct Board {
+    origin: u32,
+    numbers: BTreeMap<u8, u64>,
+    buffers: BTreeMap<u8, (u32, resilience::Buffer)>,
+    protect: BTreeMap<u8, Option<Instant>>,
+    changed: BTreeMap<u8, Instant>,
+    leases: BTreeMap<u8, ([u8; 32], Instant)>,
+    lanes: BTreeMap<Lane, Path>,
+    selected: BTreeMap<u8, usize>,
+    directory: Directory,
+    pending: BTreeMap<u8, VecDeque<(Instant, Vec<u8>)>>,
+    down: BTreeMap<u8, Instant>,
+    nick: String,
+    member: u8,
+    stamp: u64,
+    epoch: u64,
+    known: Option<Instant>,
+    since: Option<Instant>,
+    probe: Option<(u8, Instant)>,
+    test_token: Option<(u8, u32)>,
+}
+impl Board {
+    fn lease(&mut self, token: [u8; 32], preferred: u8) -> Option<u8> {
+        self.leases.retain(|i, (_, t)| {
+            t.elapsed().as_secs() < 180 || self.lanes.keys().any(|k| k.0 == *i)
+        });
+        let existing = self
+            .leases
+            .iter()
+            .find(|(_, v)| v.0 == token)
+            .map(|(i, _)| *i);
+        let id = existing.or_else(|| {
+            std::iter::once(preferred)
+                .chain(2..=254)
+                .find(|n| (2..=254).contains(n) && !self.leases.contains_key(n))
+        })?;
+        self.leases.insert(id, (token, Instant::now()));
+        Some(id)
+    }
+    fn pick(&self, id: u8, smart: bool) -> Option<usize> {
+        let choices = self.lanes.iter().filter(|((n, _), v)| {
+            *n == id && v.h.ready && v.ack.elapsed() < Duration::from_secs(3)
+        });
+        let (best, p) = choices.min_by_key(|(k, p)| {
+            (
+                Self::stale(p),
+                if smart {
+                    p.h.score(p.ack.elapsed().as_secs())
+                } else {
+                    k.1 as u32
+                },
+            )
+        })?;
+        if let Some(&old) = self.selected.get(&id) {
+            if let Some(o) = self.lanes.get(&(id, old)) {
+                let locked = self
+                    .changed
+                    .get(&id)
+                    .is_some_and(|t| t.elapsed().as_millis() < 2600);
+                if o.h.ready
+                    && o.ack.elapsed().as_secs() < 3
+                    && (Self::stale(p)
+                        || (locked && o.ack.elapsed().as_millis() < 280)
+                        || (!Self::stale(o)
+                            && (!smart
+                                || locked
+                                || o.h.score(0) <= p.h.score(0).saturating_add(45))))
+                {
+                    return Some(old);
+                }
+            }
+        }
+        Some(best.1)
+    }
+    fn directory(&self) -> Directory {
+        let mut d = Directory::new();
+        for (&(id, i), p) in &self.lanes {
+            let v = d.entry(id).or_insert((p.name.clone(), BTreeMap::new(), 0));
+            v.1.insert(i, p.remote);
+            if self.selected.get(&id) == Some(&i) {
+                v.2 = p.h.score(p.ack.elapsed().as_secs()) / 10 * 10;
+            }
+        }
+        d
+    }
+}
+fn event(s: &mut Status, text: String) {
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        % 86400;
+    if s.log.len() == 30 {
+        s.log.pop_front();
+    }
+    s.log.push_back(format!(
+        "{:02}:{:02}:{:02}  {}",
+        t / 3600,
+        t / 60 % 60,
+        t % 60,
+        text
+    ));
+}
+#[derive(Clone)]
+struct Router {
+    host: bool,
+    view: View,
+    board: Arc<Mutex<Board>>,
+    inject: Port,
+    opts: Arc<Mutex<Options>>,
+}
+impl Router {
+    fn new(host: bool, nick: String, v: View, inject: Port, opts: Arc<Mutex<Options>>) -> Self {
+        Self {
+            host,
+            view: v,
+            board: Arc::new(Mutex::new(Board {
+                nick,
+                member: if host { 1 } else { 0 },
+                epoch: rand_epoch(),
+                origin: rand_epoch() as u32,
+                ..Default::default()
+            })),
+            inject,
+            opts,
+        }
+    }
+    fn route(&self, d: Vec<u8>, via: u8) {
+        let (net, my) = {
+            let s = self.view.lock().unwrap();
+            (s.subnet, s.my)
+        };
+        if my == 0 {
+            return;
+        }
+        let source = if via == 0 {
+            my
+        } else if !self.host && via == 1 {
+            0
+        } else {
+            via
+        };
+        let Some(dst) = destination(&d, net, source) else {
+            return;
+        };
+        if via != 0 && (dst == my || dst == 255) && d[15] != my {
+            let _ = self.inject.try_send(d.clone());
+        }
+        if (!self.host && via != 0) || dst == my {
+            return;
+        }
+        let mut b = self.board.lock().unwrap();
+        let duplicate = self.opts.lock().unwrap().duplicate;
+        let targets = if self.host && dst == 255 {
+            b.selected
+                .keys()
+                .copied()
+                .filter(|id| *id != via)
+                .collect::<Vec<_>>()
+        } else if !self.host && (dst == 255 || !b.selected.contains_key(&dst)) {
+            vec![1]
+        } else {
+            vec![dst]
+        };
+        for target in targets {
+            if b.selected.contains_key(&target) {
+                if !b.forward(target, d.clone(), duplicate) {
+                    self.view.lock().unwrap().congested += 1;
+                }
+            } else if target == 1 || b.leases.contains_key(&target) {
+                let q = b.pending.entry(target).or_default();
+                if q.len() >= 32 {
+                    q.pop_front();
+                }
+                q.push_back((Instant::now(), d.clone()));
+            }
+        }
+    }
+    fn maintenance(&self) {
+        let opts = self.opts.lock().unwrap().clone();
+        let mut b = self.board.lock().unwrap();
+        let mut s = self.view.lock().unwrap();
+        if !self.host && b.known.is_some_and(|t| t.elapsed().as_secs() > 180) {
+            b.directory.clear();
+            s.roster.clear();
+        }
+        let ids = b
+            .lanes
+            .keys()
+            .map(|k| k.0)
+            .chain(b.selected.keys().copied())
+            .collect::<std::collections::BTreeSet<_>>();
+        let sample = b
+            .since
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+        if sample {
+            b.since = Some(Instant::now());
+            s.routes.clear();
+        }
+        for id in ids {
+            let mut new = b.pick(id, opts.smart);
+            let old = b.selected.get(&id).copied();
+            if !self.host && id != 1 {
+                if !opts.mesh {
+                    new = None;
+                }
+                if let (Some(i), Some(host), Some(v)) = (
+                    new,
+                    b.selected.get(&1).and_then(|i| b.lanes.get(&(1, *i))),
+                    b.directory.get(&id),
+                ) {
+                    if opts.smart
+                        && v.2 > 0
+                        && b.lanes[&(id, i)].h.score(0)
+                            > host
+                                .h
+                                .score(host.ack.elapsed().as_secs())
+                                .saturating_add(v.2)
+                                .saturating_add(if old.is_some() { 20 } else { 5 })
+                    {
+                        new = None;
+                    }
+                }
+            }
+            match new {
+                Some(i) => {
+                    if old != new {
+                        b.selected.insert(id, i);
+                        b.changed.insert(id, Instant::now());
+                        if old.is_some() {
+                            b.protect.insert(id, Some(Instant::now()));
+                        }
+                        if old.is_some() {
+                            s.switches += 1;
+                            event(&mut s, format!(".{id} → {}", REG[i]));
+                        } else if let Some(t) = b.down.remove(&id) {
+                            s.restored += 1;
+                            event(
+                                &mut s,
+                                format!(".{id} снова в сети за {:.1} с", t.elapsed().as_secs_f32()),
+                            );
+                        } else {
+                            event(&mut s, format!(".{id} подключён"));
+                        }
+                        if let Some(q) = b.pending.remove(&id) {
+                            for (t, d) in q {
+                                if t.elapsed() < Duration::from_millis(180) {
+                                    b.forward(id, d, opts.duplicate);
+                                }
+                            }
+                        }
+                    }
+                    let p = &b.lanes[&(id, i)];
+                    let h = &p.h;
+                    s.peers.insert(
+                        id,
+                        Peer {
+                            name: p.name.clone(),
+                            ms: h.rtt,
+                            loss: Some(h.loss),
+                            gap: p.ack.elapsed().as_secs(),
+                            ready: true,
+                        },
+                    );
+                    let r = s.diag.entry(id).or_default();
+                    r.path = format!("{} · {}", h.kind, REG[i]);
+                    r.block = h.block;
+                    r.jitter = h.jitter;
+                    if sample {
+                        if r.samples.len() >= 60 {
+                            r.samples.pop_front();
+                        }
+                        r.samples.push_back((h.rtt, h.loss, h.jitter));
+                        r.speed = (r.tx - r.speed_base.0, r.rx - r.speed_base.1);
+                        r.speed_base = (r.tx, r.rx);
+                    }
+                }
+                None => {
+                    if old.is_some() {
+                        b.selected.remove(&id);
+                        s.peers.remove(&id);
+                        let fallback = !self.host && id != 1 && b.selected.contains_key(&1);
+                        if fallback {
+                            s.switches += 1;
+                            event(&mut s, format!(".{id} через хоста"));
+                        } else {
+                            b.down.insert(id, Instant::now());
+                            s.drops += 1;
+                            event(&mut s, format!(".{id} нет ответа"));
+                        }
+                    }
+                }
+            }
+        }
+        if sample {
+            for (&(id, i), p) in &b.lanes {
+                s.routes.push(format!(
+                    "{} .{}  {}  {}  {} мс  {:.1}%",
+                    if b.selected.get(&id) == Some(&i) {
+                        "*"
+                    } else {
+                        " "
+                    },
+                    id,
+                    REG[i],
+                    p.h.kind,
+                    p.h.rtt,
+                    p.h.loss
+                ));
+            }
+        }
+        if !self.host && s.my != 0 {
+            s.note = if b.selected.contains_key(&1) {
+                "Адаптер готов".into()
+            } else {
+                "Восстановление связи с хостом…".into()
+            };
+        }
+    }
+}
+fn rand_epoch() -> u64 {
+    u64::from_str_radix(&device::code()[..16], 16).unwrap()
+}
+#[derive(Serialize, Deserialize)]
+struct Join {
+    key: [u8; 32],
+    session: [u8; 32],
+    preferred: u8,
+    nick: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Welcome {
+    slot: u8,
+    nick: String,
+    epoch: u64,
+}
+#[derive(Serialize, Deserialize)]
+struct Roster {
+    epoch: u64,
+    serial: u64,
+    peers: Directory,
+}
+fn kind(ep: &Endpoint, c: &Connection) -> &'static str {
+    match ep.conn_type(c.remote_id()).map(|mut w| w.get()) {
+        Some(ConnectionType::Direct(_)) => "P2P",
+        Some(ConnectionType::Mixed(..)) => "MIX",
+        Some(ConnectionType::Relay(_)) => "RELAY",
+        _ => "…",
+    }
+}
+
+async fn roster_task(c: Connection, r: Router) -> Res<()> {
+    loop {
+        let msg: Roster = serde_json::from_slice(&read(&c).await?)?;
+        let mut b = r.board.lock().unwrap();
+        if b.epoch != msg.epoch || b.stamp >= msg.serial {
+            continue;
+        }
+        b.stamp = msg.serial;
+        b.known = Some(Instant::now());
+        let mut s = r.view.lock().unwrap();
+        s.roster = msg.peers.iter().map(|(id, v)| (*id, v.0.clone())).collect();
+        b.directory = msg.peers;
+    }
+}
+async fn channel(
+    ep: Endpoint,
+    c: Connection,
+    r: Router,
+    id: u8,
+    i: usize,
+    name: String,
+) -> Res<()> {
+    let tag = c.stable_id();
+    let (tx, rx) = mpsc::channel(256);
+    {
+        let mut b = r.board.lock().unwrap();
+        b.lanes.insert(
+            (id, i),
+            Path {
+                remote: c.remote_id(),
+                name,
+                tx,
+                connection: tag,
+                ack: Instant::now(),
+                h: Health::default(),
+            },
+        );
+    }
+    let _roster = if !r.host && id == 1 {
+        let c = c.clone();
+        let r = r.clone();
+        Some(Monitor(tokio::spawn(async move {
+            let _ = roster_task(c, r).await;
+        })))
+    } else {
+        None
+    };
+    let result = pump(&ep, &c, &r, id, i, tag, rx).await;
+    {
+        let mut b = r.board.lock().unwrap();
+        if b.lanes.get(&(id, i)).is_some_and(|p| p.connection == tag) {
+            b.lanes.remove(&(id, i));
+            if let Some(lease) = b.leases.get_mut(&id) {
+                lease.1 = Instant::now();
+            }
+        }
+    }
+    c.close(0u32.into(), b"retry");
+    result
+}
+async fn pump(
+    ep: &Endpoint,
+    c: &Connection,
+    r: &Router,
+    id: u8,
+    i: usize,
+    tag: usize,
+    mut rx: mpsc::Receiver<Vec<u8>>,
+) -> Res<()> {
+    let mut fast = tokio::time::interval(Duration::from_millis(40));
+    fast.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut nonce = 0u32;
+    let mut confirmed = 0u32;
+    let mut beat = tokio::time::interval(Duration::from_millis(500));
+    let mut flush = tokio::time::interval(Duration::from_millis(20));
+    beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last = Instant::now();
+    let mut ping = 0u32;
+    let mut seq = 0u32;
+    let mut probes: VecDeque<(u32, bool)> = VecDeque::new();
+    let mut enc = fec::Encoder::default();
+    let mut dec = fec::Decoder::default();
+    let mut inbox = Inbox::default();
+    let mut prev = Directory::new();
+    let mut h = Health::default();
+    let mut remote_loss = 0f32;
+    let (mut tx, mut received, mut overhead, mut recovered) = (0u64, 0u64, 0u64, 0u64);
+    let mut incoming_test: Option<(u32, u32)> = None;
+    let mut checking: Option<(u32, Instant)> = None;
+    let mut test_tick = tokio::time::interval(Duration::from_millis(8));
+    test_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+        _=fast.tick()=>{nonce=nonce.wrapping_add(1);let mut data=vec![7];data.extend(nonce.to_be_bytes());c.send_datagram(data.into())?;} frame=rx.recv()=>{
+        let Some(d)=frame else{break};seq=seq.wrapping_add(1);tx+=d.len()as u64;
+        for part in frames(&d,seq){
+        let(data,extra)=enc.encode(&part,h.block);c.send_datagram([&[6u8][..],&data].concat().into())?;
+        if let Some(p)=extra{overhead+=p.len()as u64;c.send_datagram([&[6u8][..],&p].concat().into())?;}
+        }
+        }
+        _=flush.tick()=>{for p in enc.flush_all(h.block!=0){overhead+=p.len()as u64;c.send_datagram([&[6u8][..],&p].concat().into())?;}}
+        _=test_tick.tick(),if checking.is_some()=>{
+        if let Some((token,start))=checking{
+        let end=start.elapsed()>=Duration::from_secs(2);
+        let mut b=vec![if end{4}else{3}];b.extend(token.to_be_bytes());
+        if !end{b.resize(1000,0);}else{checking=None}
+        c.send_datagram(b.into())?;
+        }
+        }
+        msg=c.read_datagram()=>{
+        let data=msg?;
+        if data.len()<5{continue}
+        let num=u32::from_be_bytes(data[1..5].try_into()?);
+        match data[0]{7 if data.len()==5=>{let mut b=data.to_vec();b[0]=8;c.send_datagram(b.into())?;} 8 if data.len()==5&&num>confirmed&&num<=nonce=>{confirmed=num;last=Instant::now();h.ready=true;let mut b=r.board.lock().unwrap();if let Some(p)=b.lanes.get_mut(&(id,i)){if p.connection==tag{p.ack=last;p.h.ready=true;}}}
+        0 if data.len()==6=>{remote_loss=data[5]as f32;let mut b=data.to_vec();b[0]=1;c.send_datagram(b.into())?;}
+        1 if data.len()==6=>{if let Some((_,ok))=probes.iter_mut().find(|(j,_)|*j==num){
+        if !*ok{*ok=true;last=Instant::now();h.ready=true;}}
+        }
+        3 if data.len()==1000=>{if incoming_test.is_none_or(|(t,_)|t!=num){incoming_test=Some((num,0));}if let Some((_,n))=&mut incoming_test{*n=n.saturating_add(1000);}}
+        4 if data.len()==5=>{if let Some((token,n))=incoming_test.take(){if token==num{let mut b=vec![5];b.extend(token.to_be_bytes());b.extend(n.to_be_bytes());c.send_datagram(b.into())?;}}}
+        5 if data.len()==9=>{let mut b=r.board.lock().unwrap();if b.test_token==Some((id,num)){b.test_token=None;let n=u32::from_be_bytes(data[5..9].try_into()?);
+        r.view.lock().unwrap().diag.entry(id).or_default().measured=Some(n as f64*8./2e6);}}
+        6=>{for frame in dec.receive(&data[1..]){if let Some(d)=inbox.push(&frame){received+=d.len()as u64;r.deliver(id,d);}}} _=>{}
+        }
+        }
+        _=beat.tick()=>{
+        if last.elapsed().as_secs()>if h.ready{6}else{40}{break}
+        let opts=r.opts.lock().unwrap().clone();
+        let n=probes.len().saturating_sub(2);
+        let lost=probes.iter().take(n).filter(|(_,ok)|!*ok).count();
+        h.loss=if n>=3{100.*lost as f32/n as f32}else{0.};
+        let ms=c.rtt().as_millis()as u64;
+        if ping>0{h.jitter=h.jitter*0.8+ms.abs_diff(h.rtt)as f32*0.2;}
+        h.rtt=ms;h.kind=kind(ep,c);
+        h.block=if opts.fec{fec::width(h.loss.max(remote_loss))}else{0};
+        let mut roster=None;
+        {
+        let mut b=r.board.lock().unwrap();
+        if !r.host&&id!=1&&(!opts.mesh||b.directory.get(&id).and_then(|a|a.1.get(&i))!=Some(&c.remote_id())){break}
+        let Some(p)=b.lanes.get_mut(&(id,i))else{break};
+        if p.connection!=tag{break}
+        if last>p.ack{p.ack=last;}p.h=h.clone();
+        if b.selected.get(&id)==Some(&i)&&b.probe.is_some_and(|(who,t)|who==id&&t.elapsed().as_secs()<5)&&checking.is_none(){
+        b.probe=None;let token=rand_epoch()as u32;b.test_token=Some((id,token));checking=Some((token,Instant::now()));
+        }
+        if r.host&&ping%2==0{
+        let list=b.directory();
+        if prev!=list||ping%10==0{
+        b.stamp+=1;prev=list.clone();
+        roster=Some(Roster{epoch:b.epoch,serial:b.stamp,peers:list});
+        }
+        }
+        }
+        if let Some(list)=roster{timeout(Duration::from_secs(3),send(c,&serde_json::to_vec(&list)?)).await??;}
+        {
+        let mut s=r.view.lock().unwrap();let rep=s.diag.entry(id).or_default();
+        rep.tx+=tx;rep.rx+=received;rep.overhead+=overhead;rep.saved+=dec.recovered-recovered;
+        recovered=dec.recovered;tx=0;received=0;overhead=0;
+        }
+        ping=ping.wrapping_add(1);probes.push_back((ping,false));if probes.len()>62{probes.pop_front();}
+        let mut b=vec![0];b.extend(ping.to_be_bytes());b.push(h.loss.round()as u8);c.send_datagram(b.into())?;
+        }
+        }
+    }
+    Ok(())
+}
+async fn accept_guest(ep: Endpoint, c: Connection, r: Router, i: usize, k: [u8; 32]) -> Res<()> {
+    let j: Join = serde_json::from_slice(&timeout(Duration::from_secs(8), read(&c)).await??)?;
+    if j.key != proof(&k)
+        || j.nick.trim().chars().count() < 3
+        || j.nick.chars().count() > 24
+        || j.nick.chars().any(char::is_control)
+    {
+        return Err("Проверка входа".into());
+    }
+    let reply = {
+        let mut b = r.board.lock().unwrap();
+        let slot = b.lease(j.session, j.preferred).ok_or("Нет адресов")?;
+        Welcome {
+            slot,
+            nick: b.nick.clone(),
+            epoch: b.epoch,
+        }
+    };
+    send(&c, &serde_json::to_vec(&reply)?).await?;
+    channel(ep, c, r, reply.slot, i, j.nick).await
+}
+async fn guest_lane(ep: Endpoint, a: EndpointAddr, r: Router, i: usize, join: Arc<Join>) {
+    loop {
+        let _ = timeout(Duration::from_secs(4), ep.online()).await;
+        if let Ok(Ok(c)) = timeout(Duration::from_secs(12), ep.connect(a.clone(), ALPN)).await {
+            let mut request = serde_json::to_value(&*join).unwrap();
+            let my = r.board.lock().unwrap().member;
+            if my != 0 {
+                request["preferred"] = my.into();
+            }
+            let hello = async {
+                send(&c, &serde_json::to_vec(&request)?).await?;
+                Ok::<Welcome, Box<dyn std::error::Error + Send + Sync>>(serde_json::from_slice(
+                    &read(&c).await?,
+                )?)
+            };
+            if let Ok(Ok(w)) = timeout(Duration::from_secs(8), hello).await {
+                let accept = {
+                    let mut b = r.board.lock().unwrap();
+                    if w.slot < 2 || w.slot == 255 || (b.member != 0 && w.slot != b.member) {
+                        false
+                    } else {
+                        if b.epoch != w.epoch {
+                            b.epoch = w.epoch;
+                            b.stamp = 0;
+                            b.directory.clear();
+                        }
+                        b.member = w.slot;
+                        true
+                    }
+                };
+                if accept {
+                    let _ = channel(ep.clone(), c, r.clone(), 1, i, w.nick).await;
+                } else {
+                    let mut s = r.view.lock().unwrap();
+                    s.note = "Прежний IP занят. Переподключись к комнате.".into();
+                    s.error = true;
+                }
+            }
+        }
+        sleep(Duration::from_millis(800 + 250 * i as u64)).await;
+    }
+}
+async fn mesh_accept(ep: Endpoint, c: Connection, r: Router, i: usize) -> Res<()> {
+    if !r.opts.lock().unwrap().mesh {
+        return Ok(());
+    }
+    let (id, nick) = {
+        let b = r.board.lock().unwrap();
+        let (&id, m) = b
+            .directory
+            .iter()
+            .find(|(id, m)| **id < b.member && m.1.get(&i) == Some(&c.remote_id()))
+            .ok_or("Нет в списке")?;
+        (id, m.0.clone())
+    };
+    send(&c, b"mesh").await?;
+    channel(ep, c, r, id, i, nick).await
+}
+async fn mesh_loop(index: usize, ep: Endpoint, base: EndpointAddr, r: Router) {
+    let mut jobs: BTreeMap<Lane, tokio::task::JoinHandle<()>> = Default::default();
+    loop {
+        sleep(Duration::from_secs(2)).await;
+        jobs.retain(|_, h| !h.is_finished());
+        if !r.opts.lock().unwrap().mesh {
+            continue;
+        }
+        let (my, dir) = {
+            let b = r.board.lock().unwrap();
+            (b.member, b.directory.clone())
+        };
+        if my < 2 {
+            continue;
+        }
+        for (&id, (name, lanes, _)) in dir.iter().filter(|(id, _)| **id > my) {
+            for (&i, &remote) in lanes {
+                if jobs.contains_key(&(id, i))
+                    || !dir.get(&my).is_some_and(|v| v.1.contains_key(&i))
+                {
+                    continue;
+                }
+                if i != index {
+                    continue;
+                };
+                let mut addr = base.clone();
+                addr.id = remote;
+                let ep = ep.clone();
+                let rc = r.clone();
+                let n = name.clone();
+                jobs.insert(
+                    (id, i),
+                    tokio::spawn(async move {
+                        if let Ok(Ok(c)) =
+                            timeout(Duration::from_secs(9), ep.connect(addr, ALPN)).await
+                        {
+                            if let Ok(Ok(greeting)) =
+                                timeout(Duration::from_secs(4), read(&c)).await
+                            {
+                                if greeting == b"mesh" {
+                                    let _ = channel(ep, c, rc, id, i, n).await;
+                                }
+                            }
+                        }
+                        sleep(Duration::from_secs(5)).await;
+                    }),
+                );
+            }
+        }
+    }
+}
+async fn serve(routes: Vec<Route>, r: Router, k: [u8; 32], join: Arc<Join>) {
+    let mut tasks = tokio::task::JoinSet::new();
+    for (i, mut p) in routes.into_iter().enumerate() {
+        let r = r.clone();
+        let join = join.clone();
+        tasks.spawn(async move{
+let online=p.online.clone();
+loop{
+let mut children=tokio::task::JoinSet::new();
+if !r.host{
+children.spawn(guest_lane(p.ep.clone(),p.addr.clone(),r.clone(),i,join.clone()));
+children.spawn(mesh_loop(i,p.ep.clone(),p.addr.clone(),r.clone()));
+}
+let mut healthy=Instant::now();
+let mut tick=tokio::time::interval(Duration::from_secs(2));
+loop{
+tokio::select!{
+_=tick.tick()=>{
+if p.ep.addr().relay_urls().next().is_some()||r.board.lock().unwrap().lanes.keys().any(|key|key.1==i){healthy=Instant::now();}
+else if healthy.elapsed().as_secs()>=16+2*i as u64{break;}
+}
+req=p.ep.accept()=>{
+let Some(req)=req else{break};
+let ep=p.ep.clone();let rc=r.clone();
+children.spawn(async move{
+if let Ok(Ok(c))=timeout(Duration::from_secs(10),req).await{
+if rc.host{let _=accept_guest(ep,c,rc,i,k).await;}else{let _=mesh_accept(ep,c,rc,i).await;}
+}
+});
+}
+_=children.join_next(),if !children.is_empty()=>{}
+}
+}
+event(&mut r.view.lock().unwrap(),format!("{} · повтор подключения",REG[i]));
+children.shutdown().await;
+p.ep.close().await;drop(p);
+{let mut b=r.board.lock().unwrap();b.lanes.retain(|key,_|key.1!=i);}
+online.fetch_and(!(1<<i),Ordering::Relaxed);
+r.view.lock().unwrap().nat[i].clear();
+loop{
+match make_route(k,r.host,online.clone(),r.view.clone(),i).await{
+Ok(new)=>{p=new;break;}
+Err(_)=>sleep(Duration::from_secs(4)).await,
+}
+}
+}
+});
+    }
+    loop {
+        r.maintenance();
+        r.drain_buffers();
+        sleep(Duration::from_millis(15)).await
+    }
+}
+pub struct Network {
+    pub view: View,
+    pub online: Arc<AtomicU8>,
+    opts: Arc<Mutex<Options>>,
+    board: Arc<Mutex<Board>>,
+    rt: Option<tokio::runtime::Runtime>,
+}
+impl Drop for Network {
+    fn drop(&mut self) {
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background()
+        }
+    }
+}
+impl Network {
+    pub fn options(&self, o: Options) {
+        *self.opts.lock().unwrap() = o;
+    }
+    pub fn measure(&self, id: u8) {
+        let mut b = self.board.lock().unwrap();
+        b.probe = Some((id, Instant::now()));
+        self.view
+            .lock()
+            .unwrap()
+            .diag
+            .entry(id)
+            .or_default()
+            .measured = None;
+    }
+    pub fn start(room: Room, options: Options) -> Result<Self, String> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(3)
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let view = View::default();
+        view.lock().unwrap().note = "Подготовка комнаты…".into();
+        let online = Arc::new(AtomicU8::new(0));
+        let opts = Arc::new(Mutex::new(options));
+        let (inject, incoming) = mpsc::channel(512);
+        let r = Router::new(
+            room.host,
+            room.nick.clone(),
+            view.clone(),
+            inject,
+            opts.clone(),
+        );
+        let board = r.board.clone();
+        let (s, o) = (view.clone(), online.clone());
+        rt.spawn(async move {
+            if let Err(e) = run(room, r, o, incoming).await {
+                let mut v = s.lock().unwrap();
+                v.error = true;
+                v.note = e.to_string();
+                v.my = 0;
+            }
+        });
+        Ok(Self {
+            rt: Some(rt),
+            view,
+            online,
+            opts,
+            board,
+        })
+    }
+}
+fn identity(room: &Room, k: &[u8; 32]) -> Join {
+    Join {
+        key: proof(k),
+        session: *blake3::keyed_hash(k, room.identity.as_bytes()).as_bytes(),
+        preferred: room.preferred,
+        nick: room.nick.clone(),
+    }
+}
+async fn run(
+    room: Room,
+    r: Router,
+    online: Arc<AtomicU8>,
+    incoming: mpsc::Receiver<Vec<u8>>,
+) -> Res<()> {
+    let k = derive(&room.name, &room.password);
+    {
+        let mut s = r.view.lock().unwrap();
+        s.subnet = k[0] % 250 + 1;
+        s.note = "Поиск хоста…".into();
+    }
+    let routes = paths(k, room.host, online, r.view.clone()).await?;
+    let join = Arc::new(identity(&room, &k));
+    let endpoints: Vec<_> = routes.iter().map(|p| p.ep.clone()).collect();
+    let worker = Monitor(tokio::spawn(serve(routes, r.clone(), k, join)));
+    let my = loop {
+        let n = r.board.lock().unwrap().member;
+        if n > 0 {
+            break n;
+        }
+        sleep(Duration::from_millis(150)).await;
+    };
+    let _device = match attach(r.clone(), incoming, my).await {
+        Ok(d) => d,
+        Err(e) => {
+            drop(worker);
+            for ep in endpoints {
+                ep.close().await;
+            }
+            return Err(e);
+        }
+    };
+    let _worker = worker;
+    std::future::pending::<()>().await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn leases() {
+        let mut b = Board::default();
+        assert_eq!(b.lease([1; 32], 2), Some(2));
+        assert_eq!(b.lease([2; 32], 2), Some(3));
+        assert_eq!(b.lease([1; 32], 4), Some(2));
+    }
+    #[test]
+    fn routing() {
+        let mut b = Board::default();
+        for (i, rtt) in [40, 35].into_iter().enumerate() {
+            b.lanes.insert(
+                (2, i),
+                Path {
+                    tx: mpsc::channel(1).0,
+                    remote: SecretKey::from_bytes(&[8; 32]).public(),
+                    name: String::new(),
+                    connection: i,
+                    ack: Instant::now(),
+                    h: Health {
+                        ready: true,
+                        rtt,
+                        ..Default::default()
+                    },
+                },
+            );
+        }
+        b.selected.insert(2, 0);
+        assert_eq!(b.pick(2, true), Some(0));
+        b.lanes.get_mut(&(2, 0)).unwrap().h.loss = 8.;
+        assert_eq!(b.pick(2, true), Some(1));
+        assert_eq!(b.pick(2, false), Some(0));
+        b.lanes.get_mut(&(2, 0)).unwrap().ack = Instant::now() - Duration::from_secs(4);
+        assert_eq!(b.pick(2, false), Some(1));
+    }
+    async fn wait(r: &Router, id: u8) {
+        for _ in 0..220 {
+            if r.board.lock().unwrap().selected.contains_key(&id) {
+                return;
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+        let s = r.view.lock().unwrap();
+        panic!("missing {id} {:?} {:?} {:?}", s.log, s.routes, s.roster);
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn internet_three() {
+        let k = *blake3::hash(crate::device::code().as_bytes()).as_bytes();
+        let mut nodes = vec![];
+        for id in 1..=3 {
+            let (tx, rx) = mpsc::channel(128);
+            let v = Arc::new(Mutex::new(Status {
+                my: id,
+                subnet: 9,
+                ..Default::default()
+            }));
+            let r = Router::new(
+                id == 1,
+                format!("peer{id}"),
+                v.clone(),
+                tx,
+                Arc::new(Mutex::new(Options::default())),
+            );
+            let routes = paths(k, id == 1, Arc::new(AtomicU8::new(0)), v)
+                .await
+                .unwrap();
+            let j = Join {
+                key: proof(&k),
+                session: [id; 32],
+                preferred: id,
+                nick: format!("peer{id}"),
+            };
+            tokio::spawn(serve(routes, r.clone(), k, Arc::new(j)));
+            nodes.push((r, rx));
+        }
+        let a = nodes[1].0.clone();
+        let b = nodes[2].0.clone();
+        wait(&a, 1).await;
+        wait(&b, 1).await;
+        wait(&a, 3).await;
+        wait(&b, 2).await;
+        let mut d = vec![0; 1400];
+        d[0] = 0x45;
+        d[2..4].copy_from_slice(&1400u16.to_be_bytes());
+        d[12..20].copy_from_slice(&[10, 186, 9, 2, 10, 186, 9, 3]);
+        for mesh in [true, false, true] {
+            a.opts.lock().unwrap().mesh = mesh;
+            sleep(Duration::from_millis(800)).await;
+            if mesh {
+                wait(&a, 3).await;
+            }
+            assert_eq!(a.board.lock().unwrap().selected.contains_key(&3), mesh);
+            a.route(d.clone(), 0);
+            assert_eq!(
+                timeout(Duration::from_secs(3), nodes[2].1.recv())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                d
+            );
+            println!("mesh {mesh} passed");
+        }
+        a.board.lock().unwrap().probe = Some((1, Instant::now()));
+        sleep(Duration::from_secs(4)).await;
+        assert!(a.view.lock().unwrap().diag[&1].measured.unwrap() > 0.);
+        a.board.lock().unwrap().lanes.retain(|(n, _), _| *n != 1);
+        a.maintenance();
+        wait(&a, 1).await;
+        assert_eq!(a.board.lock().unwrap().member, 2);
+        assert!(a.view.lock().unwrap().restored > 0);
+    }
+}

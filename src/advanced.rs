@@ -1,0 +1,205 @@
+use super::*;
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Options {
+    pub duplicate: bool,
+    pub smooth: bool,
+    pub mesh: bool,
+    pub smart: bool,
+    pub fec: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            mesh: true,
+            duplicate: true,
+            smooth: true,
+            smart: true,
+            fec: true,
+        }
+    }
+}
+#[derive(Default)]
+pub struct Panel {
+    room: usize,
+    peer: u8,
+    trial: Option<(usize, u8, std::time::Instant)>,
+}
+fn chart(ui: &mut egui::Ui, title: &str, values: Vec<f32>, unit: &str) {
+    let max = values.iter().copied().fold(0., f32::max);
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(title);
+        ui.label(format!(
+            "{:.1} {}   /   пик {:.1}",
+            values.last().unwrap_or(&0.),
+            unit,
+            max
+        ));
+    });
+    let (area, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(area, 0., INK);
+    for i in 1..6 {
+        let x = area.left() + area.width() * i as f32 / 6.;
+        p.vline(x, area.y_range(), (1., C::from_gray(60)));
+    }
+    let points: Vec<_> = values
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, x)| {
+            egui::pos2(
+                area.right() - 2. - i as f32 * (area.width() - 4.) / 59.,
+                area.bottom() - 3. - x / max.max(1.) * 30.,
+            )
+        })
+        .collect();
+    if let Some(&v) = points.first() {
+        p.circle_filled(v, 2.4, RED);
+    }
+    if points.len() > 1 {
+        p.add(egui::Shape::line(points, (1.4, PAPER)));
+    }
+}
+impl App {
+    pub(super) fn diagnostics(
+        &mut self,
+        ui: &mut egui::Ui,
+        states: &BTreeMap<usize, Status>,
+        dirty: &mut bool,
+    ) {
+        let o = &mut self.prefs.advanced;
+        let mut changed = ui
+            .checkbox(&mut o.mesh, "Mesh · прямые связи гостей")
+            .changed();
+        changed |= ui
+            .checkbox(&mut o.smart, "Smart Routing · выбор маршрута")
+            .changed();
+        changed |= ui
+            .checkbox(&mut o.fec, "FEC · адаптивное восстановление")
+            .changed();
+        changed |= ui
+            .checkbox(&mut o.duplicate, "Дублировать при сбоях")
+            .changed();
+        changed |= ui
+            .checkbox(&mut o.smooth, "Адаптивный буфер джиттера")
+            .changed();
+        ui.small("FEC чередует 5 блоков. Резервный канал включается автоматически.");
+        if changed {
+            *dirty = true;
+            for n in self.nets.values() {
+                n.options(o.clone());
+            }
+        }
+        ui.small("Автовосстановление включено постоянно. Хост держит адрес 180 с после разрыва.");
+        ui.separator();
+        let p = &mut self.panel;
+        if !states.contains_key(&p.room) {
+            p.room = states.keys().copied().next().unwrap_or_default();
+        }
+        let Some(_) = states.get(&p.room) else {
+            ui.label("Диагностика появится после подключения.");
+            return;
+        };
+        egui::ComboBox::from_id_salt("network")
+            .selected_text(&self.prefs.rooms[p.room].name)
+            .show_ui(ui, |ui| {
+                for &i in states.keys() {
+                    ui.selectable_value(&mut p.room, i, &self.prefs.rooms[i].name);
+                }
+            });
+        let s = &states[&p.room];
+        ui.label(format!(
+            "Смен маршрута {} · обрывов {} · восстановлений {}",
+            s.switches, s.drops, s.restored
+        ));
+        ui.small(format!("Потери в очереди отправки  {}", s.congested));
+        if !s.peers.contains_key(&p.peer) {
+            p.peer = s.peers.keys().copied().next().unwrap_or_default();
+        }
+        if let Some(peer) = s.peers.get(&p.peer) {
+            egui::ComboBox::from_id_salt("link")
+                .selected_text(&peer.name)
+                .show_ui(ui, |ui| {
+                    for (&id, v) in &s.peers {
+                        ui.selectable_value(&mut p.peer, id, format!("{}  /  .{}", v.name, id));
+                    }
+                });
+            if let Some(v) = s.diag.get(&p.peer) {
+                ui.strong(&v.path);
+                ui.small("Последние 60 замеров · контрольные пакеты");
+                chart(
+                    ui,
+                    "Пинг",
+                    v.samples.iter().map(|x| x.0 as f32).collect(),
+                    "мс",
+                );
+                chart(ui, "Потери", v.samples.iter().map(|x| x.1).collect(), "%");
+                chart(ui, "Джиттер", v.samples.iter().map(|x| x.2).collect(), "мс");
+                ui.label(format!(
+                    "Отдано {:.2} МиБ   /   {:.1} КиБ/с",
+                    v.tx as f64 / 1048576.,
+                    v.speed.0 as f64 / 1024.
+                ));
+                ui.label(format!(
+                    "Принято {:.2} МиБ   /   {:.1} КиБ/с",
+                    v.rx as f64 / 1048576.,
+                    v.speed.1 as f64 / 1024.
+                ));
+                ui.small(format!(
+                    "FEC · блок до {} · восстановлено {} фр. · избыточность {:.1} КиБ",
+                    v.block,
+                    v.saved,
+                    v.overhead as f64 / 1024.
+                ));
+                let elapsed = p
+                    .trial
+                    .filter(|(i, id, _)| (*i, *id) == (p.room, p.peer))
+                    .map(|(_, _, t)| t.elapsed().as_secs());
+                if ui
+                    .add_enabled(
+                        !p.trial.is_some_and(|(_, _, t)| t.elapsed().as_secs() < 5),
+                        egui::Button::new("Тест отправки · 2 с до 1 Мбит/с"),
+                    )
+                    .clicked()
+                {
+                    if let Some(net) = self.nets.get(&p.room) {
+                        net.measure(p.peer);
+                        p.trial = Some((p.room, p.peer, std::time::Instant::now()));
+                    }
+                }
+                if let Some(x) = v.measured {
+                    ui.label(format!("Доставлено {:.2} Мбит/с", x));
+                } else if let Some(t) = elapsed {
+                    ui.label(if t < 6 {
+                        "Измерение…"
+                    } else {
+                        "Нет ответа. Повтори тест."
+                    });
+                }
+            }
+        } else {
+            ui.small("Ожидание соединения…");
+        }
+        ui.collapsing("Маршруты и NAT", |ui| {
+            ui.small("* активный маршрут");
+            for line in &s.routes {
+                ui.monospace(line);
+            }
+            for (region, line) in ["EU", "US-E", "US-W", "AP"].iter().zip(&s.nat) {
+                if !line.is_empty() {
+                    ui.small(format!("{region}   {line}"));
+                }
+            }
+        });
+        ui.collapsing("Журнал сети · UTC", |ui| {
+            if s.log.is_empty() {
+                ui.small("Событий пока нет");
+            }
+            for line in s.log.iter().rev() {
+                ui.small(line);
+            }
+        });
+    }
+}

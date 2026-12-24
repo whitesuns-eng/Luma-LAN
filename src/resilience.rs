@@ -1,0 +1,148 @@
+use super::*;
+#[derive(Default)]
+pub(super) struct Buffer {
+    seen: std::collections::BTreeSet<u64>,
+    next: u64,
+    pending: BTreeMap<u64, (Instant, Vec<u8>)>,
+    jitter: f32,
+}
+impl Buffer {
+    pub(super) fn receive(&mut self, mut frame: Vec<u8>, smooth: bool) -> Vec<Vec<u8>> {
+        if frame.len() < 32 {
+            return vec![];
+        }
+        let n = u64::from_be_bytes(frame[..8].try_into().unwrap());
+        if n == u64::MAX
+            || self
+                .seen
+                .last()
+                .is_some_and(|&last| n.saturating_add(4096) < last)
+            || !self.seen.insert(n)
+        {
+            return vec![];
+        }
+        while self.seen.len() > 4096 {
+            self.seen.pop_first();
+        }
+        frame.drain(..12);
+        if self.next == 0 {
+            self.next = n;
+        }
+        if n < self.next {
+            return vec![frame];
+        }
+        let gap = n != self.next;
+        self.jitter = (self.jitter * 0.94 + if gap { 4. } else { 0. }).min(32.);
+        let hold = if smooth {
+            4 + (self.jitter as u64).min(11)
+        } else {
+            0
+        };
+        self.pending
+            .insert(n, (Instant::now() + Duration::from_millis(hold), frame));
+        self.drain()
+    }
+    pub(super) fn drain(&mut self) -> Vec<Vec<u8>> {
+        let mut out = vec![];
+        while let Some((&n, (due, _))) = self.pending.first_key_value() {
+            if self.pending.len() < 64 && n != self.next && Instant::now() < *due {
+                break;
+            }
+            self.next = n + 1;
+            out.push(self.pending.pop_first().unwrap().1.1);
+        }
+        out
+    }
+}
+impl Router {
+    pub(super) fn deliver(&self, id: u8, d: Vec<u8>) {
+        if d.len() < 32 {
+            return;
+        }
+        let epoch = u32::from_be_bytes(d[8..12].try_into().unwrap());
+        let smooth = self.opts.lock().unwrap().smooth;
+        let frames = {
+            let mut b = self.board.lock().unwrap();
+            let (prev, buf) = b.buffers.entry(id).or_default();
+            if *prev != epoch {
+                *prev = epoch;
+                *buf = Buffer::default();
+            }
+            buf.receive(d, smooth)
+        };
+        for d in frames {
+            self.route(d, id);
+        }
+    }
+    pub(super) fn drain_buffers(&self) {
+        let mut ready = Vec::new();
+        {
+            let mut b = self.board.lock().unwrap();
+            for (&id, (_, buf)) in &mut b.buffers {
+                for d in buf.drain() {
+                    ready.push((id, d));
+                }
+            }
+        }
+        for (id, d) in ready {
+            self.route(d, id);
+        }
+    }
+}
+impl Board {
+    fn limit(p: &Path) -> u64 {
+        (125 + p.h.rtt / 2 + (p.h.jitter as u64).min(60)).min(450)
+    }
+    pub(super) fn stale(p: &Path) -> bool {
+        p.ack.elapsed().as_millis() >= Self::limit(p) as u128
+    }
+    pub(super) fn forward(&mut self, id: u8, d: Vec<u8>, duplicate: bool) -> bool {
+        let Some(&i) = self.selected.get(&id) else {
+            return false;
+        };
+        let Some(path) = self.lanes.get(&(id, i)) else {
+            return false;
+        };
+        let age = path.ack.elapsed().as_millis();
+        let risk = age >= 65 || path.h.loss >= 3. || path.h.jitter >= 20.;
+        let window = self.protect.entry(id).or_insert(None);
+        if risk && window.is_none_or(|t| t.elapsed().as_secs() >= 6) {
+            *window = Some(Instant::now());
+        }
+        let mirror =
+            duplicate && (age >= 65 || window.is_some_and(|t| t.elapsed().as_millis() < 850));
+        let counter = self.numbers.entry(id).or_default();
+        *counter += 1;
+        let mut packet = Vec::with_capacity(d.len() + 12);
+        packet.extend(counter.to_be_bytes());
+        packet.extend(self.origin.to_be_bytes());
+        packet.extend(d);
+        let sent = path.tx.try_send(packet.clone()).is_ok();
+        if mirror || !sent {
+            if let Some((_, alt)) = self
+                .lanes
+                .iter()
+                .filter(|((who, j), p)| *who == id && *j != i && p.h.ready && !Self::stale(p))
+                .min_by_key(|(_, p)| p.h.score(0))
+            {
+                return alt.tx.try_send(packet).is_ok() || sent;
+            }
+        }
+        sent
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reorder() {
+        let mut b = Buffer::default();
+        let f = |i: u64| [i.to_be_bytes().to_vec(), vec![0; 4], vec![i as u8; 20]].concat();
+        assert_eq!(b.receive(f(1), true).len(), 1);
+        assert!(b.receive(f(3), true).is_empty());
+        assert!(b.receive(f(3), true).is_empty());
+        assert_eq!(b.receive(f(2), true), vec![vec![2; 20], vec![3; 20]]);
+        assert!(b.receive(f(2), true).is_empty());
+        assert_eq!(b.receive(f(5), false).len(), 1);
+    }
+}
