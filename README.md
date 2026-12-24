@@ -35,3 +35,13 @@ Luma LAN carries IPv4 traffic through Wintun. Automatic game discovery varies by
 ## Build on Windows
 
 Install Rust stable with the MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. Run `cargo test --locked --release` followed by `cargo build --locked --release --features elevated`. Place the official [Wintun](https://www.wintun.net/) x64 DLL alongside the executable in `target/release`.
+
+## Publish a release
+
+Maintainers can run this from any authenticated GitHub CLI session with write access, including a cloud shell. GitHub Actions runs the tests, builds the executable on Windows, checks the Wintun DLL against its SHA-256 digest and publishes the ZIP with a checksum file.
+
+```sh
+gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.0.0
+```
+
+The version must match Cargo.toml. Use a fresh release number for each publication. Existing release tags are not replaced. [Watch the build](https://github.com/whitesuns-eng/Luma-LAN/actions/workflows/release.yml).

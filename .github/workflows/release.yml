@@ -7,9 +7,6 @@ on:
         required: true
         default: '1.0.0'
         type: string
-  push:
-    branches: [main]
-    paths: ['src/main.rs']
 permissions:
   contents: read
 jobs:
@@ -17,7 +14,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     env:
-      VERSION: ${{ inputs.version || '1.0.0' }}
+      VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,6 +58,6 @@ jobs:
           name: windows
       - env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version || '1.0.0' }}
+          VERSION: ${{ inputs.version }}
         run: |
           gh release create "v$VERSION" LumaLAN-*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Luma LAN $VERSION" --notes "Windows x64. Extract the entire ZIP and run LumaLAN.exe. All players should use the same release. The interface is in Russian. See README.md for English instructions."
