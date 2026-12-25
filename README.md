@@ -4,7 +4,15 @@
 
 [Windows releases](https://github.com/whitesuns-eng/Luma-LAN/releases) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
 
-**1.0.0 · Windows x64 · Russian interface · English guide**
+**1.1.0 · Windows x64 · Russian interface · English guide**
+
+## What's new in 1.1
+
+* **Connection watchdog** checks each path with 40 ms probes. A stalled lane can be recycled while a responsive alternative carries traffic.
+* **Hot standby** checks a backup with a 1 KB datagram every second. Regions identify endpoint slots. Two slots can share the same Wi-Fi and upstream link.
+* **Burst protection** temporarily strengthens enabled parity and duplication for five seconds after missed acknowledgements or failover. Additional traffic is possible.
+* **Route lock** pins the current peer lane for this session. Failover still works. A recovered pinned lane must stay healthy for two seconds before switching back when a backup is in use.
+* **Black Box** keeps up to 15 minutes or 65,536 diagnostic records per network in RAM. Under Settings → Advanced, click **Black Box · скопировать 15 минут** before disconnecting. Paste the result into a text file. Times are UTC Unix milliseconds. No automatic uploads, room names, addresses, passwords, nicknames or packet contents. Records show tunnel probes and traffic counters, not in-game loss.
 
 ## Start a session
 
@@ -41,7 +49,7 @@ Install Rust stable with the MSVC toolchain, Visual Studio C++ Build Tools and t
 Maintainers can run this from any authenticated GitHub CLI session with write access, including a cloud shell. GitHub Actions runs the tests, builds the executable on Windows, checks the Wintun DLL against its SHA-256 digest and publishes the ZIP with a checksum file.
 
 ```sh
-gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.0.0
+gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.1.0
 ```
 
 The version must match Cargo.toml. Use a fresh release number for each publication. Existing release tags are not replaced. [Watch the build](https://github.com/whitesuns-eng/Luma-LAN/actions/workflows/release.yml).

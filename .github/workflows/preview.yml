@@ -1,0 +1,71 @@
+name: Windows preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['src/**','Cargo.toml','Cargo.lock','.github/workflows/preview.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Inventory and clean build
+        run: |
+          git ls-files
+          rustc -Vv
+          if (Test-Path target) { throw 'Expected fresh checkout' }
+          cargo fetch --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo tree --frozen --features elevated --target x86_64-pc-windows-msvc -e normal,build --prefix none | Sort-Object -Unique
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --frozen --release --features elevated
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory scan
+          Copy-Item target/release/LumaLAN.exe scan
+          Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile driver.zip
+          Expand-Archive driver.zip driver
+          $dll = 'driver/wintun/bin/amd64/wintun.dll'
+          if ((Get-FileHash $dll).Hash -ne 'E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE') { throw 'Unexpected DLL' }
+          Copy-Item $dll scan
+          Get-ChildItem scan | ForEach-Object { Write-Output "AUDIT $($_.Name) $((Get-FileHash $_).Hash) $((Get-AuthenticodeSignature $_).Status)" }
+      - name: Microsoft Defender custom scan
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-MpComputerStatus | Format-List AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
+          if (!(Get-MpComputerStatus).AntivirusEnabled) { throw 'Defender unavailable' }
+          $status = Get-MpComputerStatus
+          if ($status.AntivirusSignatureAge -gt 1) { Update-MpSignature -UpdateSource MMPC }
+          Get-MpComputerStatus | Format-List AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
+          $scanner = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          $failed=$false
+          foreach ($item in @("LumaLAN.exe","wintun.dll")) {
+            $file = (Resolve-Path "scan/$item").Path
+            Write-Output "Scanning $file"
+            & $scanner -Scan -ScanType 3 -File $file -DisableRemediation
+            Write-Output "Scan status $item $LASTEXITCODE"
+            if ($LASTEXITCODE -ne 0) { $failed=$true }
+          }
+          if ($failed) { throw 'Scan failure or detection' }
+      - name: Offline tests
+        if: always() && hashFiles('scan/LumaLAN.exe') != ''
+        run: cargo test --frozen --release
+      - name: Package preview
+        run: |
+          Copy-Item driver/wintun/LICENSE.txt scan/Wintun-LICENSE.txt
+          Copy-Item README.md scan/
+          Compress-Archive scan/* LumaLAN-1.1.0-windows-x64.zip
+          Get-FileHash LumaLAN-1.1.0-windows-x64.zip | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumaLAN-1.1.0
+          path: LumaLAN-1.1.0-windows-x64.zip
+          compression-level: 0
+          retention-days: 30

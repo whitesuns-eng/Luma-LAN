@@ -3,6 +3,7 @@ use super::*;
 #[serde(default)]
 pub struct Options {
     pub duplicate: bool,
+    pub burst:bool,
     pub smooth: bool,
     pub mesh: bool,
     pub smart: bool,
@@ -13,6 +14,7 @@ impl Default for Options {
         Self {
             mesh: true,
             duplicate: true,
+            burst:true,
             smooth: true,
             smart: true,
             fec: true,
@@ -85,7 +87,8 @@ impl App {
         changed |= ui
             .checkbox(&mut o.smooth, "Адаптивный буфер джиттера")
             .changed();
-        ui.small("FEC чередует 5 блоков. Резервный канал включается автоматически.");
+        changed |= ui.checkbox(&mut o.burst,"Burst Protection · защита на 5 с").changed();
+        ui.small("Watchdog проверяет связь каждые 40 мс. Hot Standby проверяет резерв пакетами 1 КБ. Защита использует включённые FEC и дублирование.");
         if changed {
             *dirty = true;
             for n in self.nets.values() {
@@ -115,6 +118,12 @@ impl App {
             s.switches, s.drops, s.restored
         ));
         ui.small(format!("Потери в очереди отправки  {}", s.congested));
+        if ui.button("Black Box · скопировать 15 минут").clicked(){
+            if let Some(net)=self.nets.get(&p.room){
+                ui.ctx().copy_text(net.export());self.msg="Диагностика скопирована. Вставь в текстовый файл.".into();
+            }
+        }
+        ui.small("Журнал этой сети хранится в памяти до отключения. Без имён, паролей и содержимого пакетов.");
         if !s.peers.contains_key(&p.peer) {
             p.peer = s.peers.keys().copied().next().unwrap_or_default();
         }
@@ -128,6 +137,12 @@ impl App {
                 });
             if let Some(v) = s.diag.get(&p.peer) {
                 ui.strong(&v.path);
+                ui.label(format!("Резерв {} · копий {} · защита {}",v.backup,v.copies,if v.burst{"активна"}else{"ожидает"}));
+                let pin=v.pin.is_some();
+                if ui.button(if pin{"Снять закрепление"}else{"Закрепить текущий маршрут"}).clicked(){
+                    if let Some(net)=self.nets.get(&p.room){net.pin(p.peer,!pin);}
+                }
+                if let Some(i)=v.pin{ui.small(format!("Закреплён {} до отключения. При сбое доступен резерв.",["EU","US-E","US-W","AP"][i]));}
                 ui.small("Последние 60 замеров · контрольные пакеты");
                 chart(
                     ui,

@@ -110,7 +110,7 @@ impl Board {
             *window = Some(Instant::now());
         }
         let mirror =
-            duplicate && (age >= 65 || window.is_some_and(|t| t.elapsed().as_millis() < 850));
+            duplicate && (self.guard.active(id) || age >= 65 || window.is_some_and(|t| t.elapsed().as_millis() < 850));
         let counter = self.numbers.entry(id).or_default();
         *counter += 1;
         let mut packet = Vec::with_capacity(d.len() + 12);
@@ -125,7 +125,9 @@ impl Board {
                 .filter(|((who, j), p)| *who == id && *j != i && p.h.ready && !Self::stale(p))
                 .min_by_key(|(_, p)| p.h.score(0))
             {
-                return alt.tx.try_send(packet).is_ok() || sent;
+                let second=alt.tx.try_send(packet).is_ok();
+                if sent&&second{*self.guard.copies.entry(id).or_default()+=1;}
+                return second||sent;
             }
         }
         sent

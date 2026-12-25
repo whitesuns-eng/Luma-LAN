@@ -865,7 +865,7 @@ impl eframe::App for App {
                         egui::CollapsingHeader::new(R::new("Дополнительно").strong())
                             .show(ui, |ui| self.diagnostics(ui, &states, &mut dirty));
                         ui.separator();
-                        ui.colored_label(DIM, "LUMA LAN    /    1.0.0");
+                        ui.colored_label(DIM, "LUMA LAN    /    1.1.0");
                     });
                 } else if self.editing {
                     egui::ScrollArea::vertical().show(ui, |ui| self.form(ui));
