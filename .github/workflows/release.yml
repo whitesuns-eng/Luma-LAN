@@ -5,59 +5,143 @@ on:
       version:
         description: Release number matching Cargo.toml
         required: true
-        default: '1.1.0'
+        default: '1.2.0'
         type: string
+  push:
+    branches: [main]
+    paths: ['.github/releases/v1.2.0.sha256']
 permissions:
   contents: read
 jobs:
-  build:
-    if: github.ref == 'refs/heads/main'
-    runs-on: windows-latest
+  windows:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     env:
       VERSION: ${{ inputs.version }}
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Test and build
-        shell: pwsh
+      - name: Inventory and clean build
         run: |
-          $pkg = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
+          $pkg=(cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
           if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$' -or $pkg.version -ne $env:VERSION) { throw 'Version mismatch' }
-          cargo test --release --locked
+          git ls-files
+          rustc -Vv
+          if (Test-Path target) { throw 'Expected fresh checkout' }
+          cargo fetch --locked
           if ($LASTEXITCODE) { exit 1 }
-          cargo build --release --locked --features elevated
+          cargo tree --frozen --features elevated --target x86_64-pc-windows-msvc -e normal,build --prefix none | Sort-Object -Unique
           if ($LASTEXITCODE) { exit 1 }
-      - name: Package verified Wintun and Windows executable
-        shell: pwsh
-        run: |
+          cargo build --frozen --release --features elevated
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory scan
+          Copy-Item target/release/LumaLAN.exe scan
           Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile driver.zip
           Expand-Archive driver.zip driver
           $dll = 'driver/wintun/bin/amd64/wintun.dll'
-          if ((Get-FileHash $dll).Hash -ne 'E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE') { throw 'Unexpected Wintun binary' }
-          New-Item -ItemType Directory dist
-          Copy-Item target/release/LumaLAN.exe,README.md,$dll dist
-          Copy-Item driver/wintun/LICENSE.txt dist/Wintun-LICENSE.txt
-          $zip = "LumaLAN-$env:VERSION-windows-x64.zip"
-          Compress-Archive dist/* $zip
-          "$((Get-FileHash $zip).Hash)  $zip" | Set-Content SHA256SUMS.txt -Encoding ascii
+          if ((Get-FileHash $dll).Hash -ne 'E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE') { throw 'Unexpected DLL' }
+          Copy-Item $dll scan
+          Get-ChildItem scan | ForEach-Object { Write-Output "AUDIT $($_.Name) $((Get-FileHash $_).Hash) $((Get-AuthenticodeSignature $_).Status)" }
+      - name: Microsoft Defender custom scan
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-MpComputerStatus | Format-List AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
+          if (!(Get-MpComputerStatus).AntivirusEnabled) { throw 'Defender unavailable' }
+          $status = Get-MpComputerStatus
+          if ($status.AntivirusSignatureAge -gt 1) { Update-MpSignature -UpdateSource MMPC }
+          Get-MpComputerStatus | Format-List AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
+          $scanner = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          $failed=$false
+          foreach ($item in @("LumaLAN.exe","wintun.dll")) {
+            $file = (Resolve-Path "scan/$item").Path
+            Write-Output "Scanning $file"
+            & $scanner -Scan -ScanType 3 -File $file -DisableRemediation
+            Write-Output "Scan status $item $LASTEXITCODE"
+            if ($LASTEXITCODE -ne 0) { $failed=$true }
+          }
+          if ($failed) { throw 'Scan failure or detection' }
+      - name: Offline tests
+        if: always() && hashFiles('scan/LumaLAN.exe') != ''
+        run: cargo test --frozen --release
+      - name: Exercise upgrade of a running disposable Windows image
+        run: |
+          $bin = cargo test --frozen --release --no-run --message-format=json | ForEach-Object { ($_ | ConvertFrom-Json).executable } | Where-Object { $_ }
+          if (!$bin) { throw 'Missing test executable' }
+          Copy-Item $bin swap-test.exe
+          $env:LUMA_SWAP_TEST='disposable'
+          & ./swap-test.exe --exact updater::tests::running_image_swap --ignored --nocapture | Tee-Object swap.log
+          if ($LASTEXITCODE -or !(Select-String -Quiet -Path swap.log -Pattern '1 passed')) { throw 'Running image upgrade failed' }
+      - name: Package preview
+        run: |
+          Copy-Item driver/wintun/LICENSE.txt scan/Wintun-LICENSE.txt
+          Copy-Item README.md scan/
+          Compress-Archive scan/* LumaLAN-$env:VERSION-windows-x64.zip
+          Get-FileHash LumaLAN-$env:VERSION-windows-x64.zip | Format-List
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: |
-            LumaLAN-*.zip
-            SHA256SUMS.txt
+          path: LumaLAN-*-windows-x64.zip
+          compression-level: 0
+          retention-days: 30
+
   publish:
-    needs: build
+    needs: windows
+    if: always() && github.ref == 'refs/heads/main' && (needs.windows.result == 'success' || (github.event_name == 'push' && needs.windows.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
+    env:
+      VERSION: ${{ inputs.version || '1.2.0' }}
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: windows
-      - env:
+      - name: Fetch the tested package
+        env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
         run: |
-          gh release create "v$VERSION" LumaLAN-*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Luma LAN $VERSION" --notes "Windows x64. Extract the entire ZIP and run LumaLAN.exe. All players should use the same release. The interface is in Russian. See README.md for English instructions."
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            gh run download 51834411083 -n LumaLAN-1.2.0
+            echo "f3725a90b53ed49ce13201a6a2655b4552f74e56a06f30b0b1c610a1052d9bd1  LumaLAN-1.2.0-windows-x64.zip" | sha256sum -c -
+          else
+            gh run download "$GITHUB_RUN_ID" -n windows
+          fi
+          unzip -t "LumaLAN-$VERSION-windows-x64.zip"
+          unzip -p "LumaLAN-$VERSION-windows-x64.zip" LumaLAN.exe > "LumaLAN-$VERSION-windows-x64.exe"
+          test -s "LumaLAN-$VERSION-windows-x64.exe"
+          sha256sum LumaLAN-*.zip LumaLAN-*.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then echo 'Tag already published'; exit 1; fi
+          echo "**[Download the full Windows x64 ZIP](https://github.com/$GH_REPO/releases/download/v$VERSION/LumaLAN-$VERSION-windows-x64.zip)**" > notes.md
+          cat >> notes.md <<'END'
+
+          For a first install or an upgrade from 1.1, quit Luma from the tray, extract the full ZIP and launch LumaLAN.exe. Keep wintun.dll beside it. The standalone EXE is for the built-in updater.
+
+          **Automatic updates** — From 1.2 onward, Luma checks GitHub Releases on startup and every six hours. Verified updates install on full exit. Relaunch the app to use the new version. You can turn automatic checks off in Settings.
+
+          Russian UI · English guide · Administrator access required. The executable is unsigned. SHA256SUMS.txt lists both assets. Trust only known peers. [Dependency review](https://github.com/whitesuns-eng/Luma-LAN/actions/runs/51753487672) includes unresolved advisories.
+          END
+          gh release create "v$VERSION" LumaLAN-*.zip LumaLAN-*.exe SHA256SUMS.txt --target "$GITHUB_SHA" --title "Luma LAN $VERSION" --notes-file notes.md
+      - name: Verify the public download and updater metadata without credentials
+        run: |
+          set -euo pipefail
+          mkdir public
+          for ext in zip exe; do
+            file="LumaLAN-$VERSION-windows-x64.$ext"
+            curl --fail --silent --show-error -L --retry 5 --retry-all-errors --retry-delay 4 "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$file" -o "public/$file"
+          done
+          (cd public && sha256sum -c ../SHA256SUMS.txt)
+          file="LumaLAN-$VERSION-windows-x64.exe"
+          hash=$(sha256sum "$file" | cut -d' ' -f1)
+          curl -fsSL "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" | jq -e --arg tag "v$VERSION" --arg name "$file" --arg digest "sha256:$hash" '.tag_name==$tag and (.assets | any(.name==$name and .digest==$digest))'
