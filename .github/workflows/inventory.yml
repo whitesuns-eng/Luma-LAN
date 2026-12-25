@@ -20,6 +20,7 @@ jobs:
           cargo fetch --locked
           cargo metadata --format-version 1 --frozen --features elevated > "$RUNNER_TEMP/packages.json"
           cargo tree --frozen --features elevated --target x86_64-pc-windows-msvc -e normal,build --prefix none --depth 100 > "$RUNNER_TEMP/windows.txt"
+          cargo tree --frozen --features elevated --target x86_64-pc-windows-msvc -e normal,build --prefix none --format 'FLAGS {p} {f}' | sort -u
           python3 - <<'PY'
           from pathlib import Path
           import hashlib, os, re, json, tomllib
@@ -42,6 +43,11 @@ jobs:
               if name not in tree: continue
               counts['active']+=1
               kinds={k for t in p['targets'] for k in t['kind']}
+              for target in p['targets']:
+                  if 'custom-build' in target['kind']:
+                      src=Path(target['src_path']).read_text(errors='replace')
+                      flags=sorted(set(re.findall(r'Command::new|https?://|reqwest::|TcpStream|UdpSocket|std::net|include_bytes!|std::process|powershell|cmd\.exe',src)))
+                      if flags: print('REVIEW',name,flags)
               counts['scripts']+=int('custom-build' in kinds)
               counts['macros']+=int('proc-macro' in kinds)
               base=Path(p['manifest_path']).parent
