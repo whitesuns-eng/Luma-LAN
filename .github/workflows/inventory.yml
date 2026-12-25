@@ -27,7 +27,7 @@ jobs:
           pkgs=tomllib.loads(Path('Cargo.lock').read_text())['package']
           metadata=json.loads((root/'packages.json').read_text())['packages']
           files={p.name:p for p in (root/'registry-review/registry/cache').glob('*/*.crate')}
-          tree=set(l.removesuffix(' (*)') for l in (root/'windows.txt').read_text().splitlines())
+          tree=set(l.removesuffix(' (*)').removesuffix(' (proc-macro)') for l in (root/'windows.txt').read_text().splitlines())
           checked=0
           for p in pkgs:
               if p['name']=='LumaLAN': continue
@@ -48,6 +48,7 @@ jobs:
               binary=set()
               for f in base.rglob('*'):
                   ext=f.suffix.lower()
+                  if ext in {'.dll','.exe'}: print('BINARY',name,f.relative_to(base),hashlib.sha256(f.read_bytes()).hexdigest())
                   if ext in {'.exe','.dll','.lib','.a','.so','.obj','.o'}: binary.add(ext)
               if binary:
                   counts['archives']+=1
