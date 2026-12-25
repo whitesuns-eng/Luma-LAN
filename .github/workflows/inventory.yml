@@ -1,0 +1,58 @@
+name: Locked source inventory
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/inventory.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch and inventory without executing crate builds
+        run: |
+          export CARGO_HOME="$RUNNER_TEMP/registry-review"
+          cargo fetch --locked
+          cargo metadata --format-version 1 --frozen --features elevated > "$RUNNER_TEMP/packages.json"
+          cargo tree --frozen --features elevated --target x86_64-pc-windows-msvc -e normal,build --prefix none --depth 100 > "$RUNNER_TEMP/windows.txt"
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, os, re, json, tomllib
+          root=Path(os.environ['RUNNER_TEMP'])
+          pkgs=tomllib.loads(Path('Cargo.lock').read_text())['package']
+          metadata=json.loads((root/'packages.json').read_text())['packages']
+          files={p.name:p for p in (root/'registry-review/registry/cache').glob('*/*.crate')}
+          tree=set(l.removesuffix(' (*)') for l in (root/'windows.txt').read_text().splitlines())
+          checked=0
+          for p in pkgs:
+              if p['name']=='LumaLAN': continue
+              assert p['source']=='registry+https://github.com/rust-lang/crates.io-index'
+              f=files[p['name']+'-'+p['version']+'.crate']
+              assert hashlib.sha256(f.read_bytes()).hexdigest()==p['checksum'], f
+              checked+=1
+          print('VERIFIED',checked)
+          counts=dict(active=0,scripts=0,macros=0,archives=0,binaries=0)
+          for p in metadata:
+              name=p['name']+' v'+p['version']
+              if name not in tree: continue
+              counts['active']+=1
+              kinds={k for t in p['targets'] for k in t['kind']}
+              counts['scripts']+=int('custom-build' in kinds)
+              counts['macros']+=int('proc-macro' in kinds)
+              base=Path(p['manifest_path']).parent
+              binary=set()
+              for f in base.rglob('*'):
+                  ext=f.suffix.lower()
+                  if ext in {'.exe','.dll','.lib','.a','.so','.obj','.o'}: binary.add(ext)
+              if binary:
+                  counts['archives']+=1
+                  counts['binaries']+=int(bool(binary & {'.exe','.dll'}))
+                  print('NATIVE',name,sorted(binary))
+              print('PACKAGE',name,p['license'],sorted(kinds & {'custom-build','proc-macro'}))
+          print('INVENTORY',counts)
+          PY
