@@ -1,0 +1,36 @@
+name: Live update client check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/update-client.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile the real client in a Windows test harness
+        shell: pwsh
+        run: |
+          cargo test --locked --release --no-run
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Wait for the matching stable release
+        shell: pwsh
+        run: |
+          $v=(cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages[0].version
+          for ($i=0; $i -lt 24; $i++) {
+            $r=Invoke-RestMethod https://api.github.com/repos/whitesuns-eng/Luma-LAN/releases/latest
+            if ($r.tag_name -eq "v$v") { Write-Output "Stable tag v$v"; exit 0 }
+            Start-Sleep -Seconds 30
+          }
+          throw 'Matching stable tag not available'
+      - name: Download via the app as an older client and verify without installation
+        shell: pwsh
+        run: |
+          cargo test --frozen --release -- updater::tests::live_release_download --exact --ignored --nocapture | Tee-Object check.log
+          if ($LASTEXITCODE -or !(Select-String -Quiet -Path check.log -Pattern '1 passed')) { throw 'Live update test failed' }
