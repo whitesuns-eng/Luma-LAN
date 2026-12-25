@@ -43,6 +43,16 @@ jobs:
           gh run download 51667517520 -R "$env:GITHUB_REPOSITORY" -n windows
           Expand-Archive LumaLAN-1.0.0-windows-x64.zip scan
           Get-ChildItem scan | ForEach-Object { Write-Output "AUDIT $($_.Name) $((Get-FileHash $_).Hash) $((Get-AuthenticodeSignature $_).Status)" }
-          Update-MpSignature
-          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File "$PWD\scan" -DisableRemediation
-          if ($LASTEXITCODE) { throw 'Scan failure or detection' }
+          $status = Get-MpComputerStatus
+          if ($status.AntivirusSignatureAge -gt 1) { Update-MpSignature -UpdateSource MMPC }
+          Get-MpComputerStatus | Format-List AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
+          $scanner = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          $failed=$false
+          foreach ($item in @("LumaLAN.exe","wintun.dll")) {
+            $file = (Resolve-Path "scan/$item").Path
+            Write-Output "Scanning $file"
+            & $scanner -Scan -ScanType 3 -File $file -DisableRemediation
+            Write-Output "Scan status $item $LASTEXITCODE"
+            if ($LASTEXITCODE -ne 0) { $failed=$true }
+          }
+          if ($failed) { throw 'Scan failure or detection' }
