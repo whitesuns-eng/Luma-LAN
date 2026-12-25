@@ -1,8 +1,10 @@
 [package]
 name="LumaLAN"
-version="1.1.0"
+version="1.2.0"
 edition="2024"
 [dependencies]
+reqwest={version="0.12.28",default-features=false,features=["rustls-tls","stream"]}
+sha2="=0.11.0-rc.2"
 raw-window-handle="0.6"
 windows-sys={version="0.61.2",features=["Win32_UI_Shell","Win32_Foundation","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_System_LibraryLoader"]}
 argon2="0.5"

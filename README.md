@@ -2,11 +2,19 @@
 
 **Play LAN games with friends across the internet.** Luma LAN is a Windows app written in Rust. Create a private room, share its name and password, and connect to a friend's virtual IPv4 address from your game.
 
-[Download 1.1.0 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.1.0/LumaLAN-1.1.0-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.1.0) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
+[Download 1.2.0 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.2.0/LumaLAN-1.2.0-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.2.0) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
 
-**1.1.0 · Windows x64 · Russian interface · English guide**
+**1.2.0 · Windows x64 · Russian interface · English guide**
 
-## What's new in 1.1
+## Automatic updates in 1.2
+
+Install the full Windows ZIP once if you are upgrading from 1.1. Starting with 1.2, Luma checks the latest stable GitHub Release at startup and every six hours. The GitHub request includes your app version, not your room or credentials. Disable automatic checks in Settings or use **Проверить и скачать** to check manually.
+
+Updates download in memory over HTTPS. Luma checks the GitHub asset URL, version, size, Windows executable format and SHA-256 digest. The digest comes from GitHub, not an independent code-signing certificate. This requires trusting this repository and its maintainers. Only the EXE changes. Releases requiring a new Wintun DLL need a full installation.
+
+Choose **Выход** from the tray to install a pending update. Closing the window only hides it. Start Luma again to use the new version. The previous executable is kept as a versioned .bak file beside the app. For recovery, quit Luma and restore that backup to the original EXE name. Saved rooms and overlay settings are separate.
+
+## Networking features
 
 * **Connection watchdog** checks each path with 40 ms probes. A stalled lane can be recycled while a responsive alternative carries traffic.
 * **Hot standby** checks a backup with a 1 KB datagram every second. Regions identify endpoint slots. Two slots can share the same Wi-Fi and upstream link.
@@ -16,7 +24,7 @@
 
 ## Start a session
 
-1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.1.0/LumaLAN-1.1.0-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `LumaLAN.exe`. Approve the Windows administrator prompt to create a virtual adapter.
+1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.2.0/LumaLAN-1.2.0-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `LumaLAN.exe`. Approve the Windows administrator prompt to create a virtual adapter.
 2. One player selects **+ → Создать сеть** (Create network). Choose a nickname and room name of at least three characters each. Use a long, unique password and share it privately.
 3. Friends select **+ → Войти в сеть** (Join network) and enter the same room name and password. Keep the room host online.
 4. Start the game server on its virtual IP. Click the host's address in Luma LAN to copy it. Use the game's direct connect option with that IP and the game port.
@@ -49,7 +57,7 @@ Install Rust stable with the MSVC toolchain, Visual Studio C++ Build Tools and t
 Maintainers can run this from any authenticated GitHub CLI session with write access, including a cloud shell. GitHub Actions runs the tests, builds the executable on Windows, checks the Wintun DLL against its SHA-256 digest and publishes the ZIP with a checksum file.
 
 ```sh
-gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.1.0
+gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.2.0
 ```
 
 The version must match Cargo.toml. Use a fresh release number for each publication. Existing release tags are not replaced. [Watch the build](https://github.com/whitesuns-eng/Luma-LAN/actions/workflows/release.yml).

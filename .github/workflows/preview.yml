@@ -57,15 +57,23 @@ jobs:
       - name: Offline tests
         if: always() && hashFiles('scan/LumaLAN.exe') != ''
         run: cargo test --frozen --release
+      - name: Exercise upgrade of a running disposable Windows image
+        run: |
+          $bin = cargo test --frozen --release --no-run --message-format=json | ForEach-Object { ($_ | ConvertFrom-Json).executable } | Where-Object { $_ }
+          if (!$bin) { throw 'Missing test executable' }
+          Copy-Item $bin swap-test.exe
+          $env:LUMA_SWAP_TEST='disposable'
+          & ./swap-test.exe --exact updater::tests::running_image_swap --ignored --nocapture | Tee-Object swap.log
+          if ($LASTEXITCODE -or !(Select-String -Quiet -Path swap.log -Pattern '1 passed')) { throw 'Running image upgrade failed' }
       - name: Package preview
         run: |
           Copy-Item driver/wintun/LICENSE.txt scan/Wintun-LICENSE.txt
           Copy-Item README.md scan/
-          Compress-Archive scan/* LumaLAN-1.1.0-windows-x64.zip
-          Get-FileHash LumaLAN-1.1.0-windows-x64.zip | Format-List
+          Compress-Archive scan/* LumaLAN-1.2.0-windows-x64.zip
+          Get-FileHash LumaLAN-1.2.0-windows-x64.zip | Format-List
       - uses: actions/upload-artifact@v4
         with:
-          name: LumaLAN-1.1.0
-          path: LumaLAN-1.1.0-windows-x64.zip
+          name: LumaLAN-1.2.0
+          path: LumaLAN-1.2.0-windows-x64.zip
           compression-level: 0
           retention-days: 30

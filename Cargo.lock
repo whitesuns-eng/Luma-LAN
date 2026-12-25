@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "LumaLAN"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "argon2",
  "blake3",
@@ -14,8 +14,10 @@ dependencies = [
  "iroh",
  "pkcs8",
  "raw-window-handle",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2",
  "spki",
  "tokio",
  "windows-sys 0.61.2",

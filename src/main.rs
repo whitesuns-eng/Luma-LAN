@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs, io, os::windows::process::CommandExt, path::PathBuf, process::Command, time::Duration,
 };
+mod updater;
 mod device;
 mod hud;
 mod ink;
@@ -39,6 +40,8 @@ struct Room {
 #[derive(Serialize, Deserialize)]
 struct Settings {
     #[serde(default)]
+    updates_disabled: bool,
+    #[serde(default)]
     advanced: advanced::Options,
     rooms: Vec<Room>,
     index: usize,
@@ -56,6 +59,7 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            updates_disabled:false,
             rooms: vec![],
             advanced: Default::default(),
             index: 0,
@@ -102,6 +106,7 @@ impl Settings {
     }
 }
 struct App {
+    updates: updater::Updater,
     prefs: Settings,
     room: Room,
     nets: BTreeMap<usize, Network>,
@@ -146,6 +151,7 @@ impl App {
         let mut prefs = result.unwrap_or_default();
         let target = prefs.startup();
         let mut a = Self {
+            updates:Default::default(),
             prefs,
             room: Room {
                 host: true,
@@ -726,7 +732,9 @@ fn field(ui: &mut egui::Ui, title: &str, v: &mut String, n: usize, hide: bool) {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { self.updates.finish(); }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.updates.tick(self.prefs.updates_disabled);
         ctx.request_repaint_after(Duration::from_millis(300));
         let mut dirty = false;
         let mut reset = false;
@@ -865,7 +873,9 @@ impl eframe::App for App {
                         egui::CollapsingHeader::new(R::new("Дополнительно").strong())
                             .show(ui, |ui| self.diagnostics(ui, &states, &mut dirty));
                         ui.separator();
-                        ui.colored_label(DIM, "LUMA LAN    /    1.1.0");
+                        dirty |= self.updates.ui(ui, &mut self.prefs.updates_disabled);
+                        ui.separator();
+                        ui.colored_label(DIM, format!("LUMA LAN    /    {}",updater::VERSION));
                     });
                 } else if self.editing {
                     egui::ScrollArea::vertical().show(ui, |ui| self.form(ui));
