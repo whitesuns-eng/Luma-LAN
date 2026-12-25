@@ -1,0 +1,83 @@
+name: Isolated security review
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/audit.yml']
+permissions:
+  contents: read
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit --json > audit.json || { cat audit.json; exit 1; }
+      - if: always()
+        run: |
+          if test -s audit.json; then
+            jq -r '(.vulnerabilities.list[],.warnings[][]) | [.package.name,.package.version,.advisory.id,.advisory.title] | @tsv' audit.json
+          fi
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Inventory and clean build
+        run: |
+          git ls-files
+          rustc -Vv
+          if (Test-Path target) { throw 'Expected fresh checkout' }
+          cargo fetch --locked
+          if ($LASTEXITCODE) { exit 1 }
+          cargo tree --frozen --features elevated --target x86_64-pc-windows-msvc -e normal,build --prefix none | Sort-Object -Unique
+          if ($LASTEXITCODE) { exit 1 }
+          cargo build --frozen --release --features elevated
+          if ($LASTEXITCODE) { exit 1 }
+          New-Item -ItemType Directory scan
+          Copy-Item target/release/LumaLAN.exe scan
+          Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile driver.zip
+          Expand-Archive driver.zip driver
+          $dll = 'driver/wintun/bin/amd64/wintun.dll'
+          if ((Get-FileHash $dll).Hash -ne 'E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE') { throw 'Unexpected DLL' }
+          Copy-Item $dll scan
+          Get-ChildItem scan | ForEach-Object { Write-Output "AUDIT $($_.Name) $((Get-FileHash $_).Hash) $((Get-AuthenticodeSignature $_).Status)" }
+      - name: Microsoft Defender custom scan
+        run: |
+          $ErrorActionPreference='Stop'
+          Get-MpComputerStatus | Format-List AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
+          if (!(Get-MpComputerStatus).AntivirusEnabled) { throw 'Defender unavailable' }
+          Update-MpSignature
+          $scanner = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          & $scanner -Scan -ScanType 3 -File "$PWD\scan" -DisableRemediation
+          if ($LASTEXITCODE) { throw 'Defender scan failed or detected a threat' }
+      - name: ClamAV independent scan
+        if: always() && hashFiles('scan/LumaLAN.exe') != ''
+        run: |
+          $m = Invoke-RestMethod https://raw.githubusercontent.com/ScoopInstaller/Extras/master/bucket/clamav.json
+          $a = $m.architecture.'64bit'
+          if ($a.url -notmatch '^https://(www\.clamav\.net/downloads/production/|github\.com/Cisco-Talos/clamav/releases/download/)') { throw 'Unexpected source' }
+          Invoke-WebRequest $a.url -OutFile av.zip
+          if ((Get-FileHash av.zip).Hash -ne $a.hash) { throw 'Checksum mismatch' }
+          Expand-Archive av.zip scanner
+          $dir = (Get-ChildItem scanner -Recurse -Filter clamscan.exe | Select-Object -First 1).DirectoryName
+          New-Item -ItemType Directory db
+          "DatabaseMirror database.clamav.net" | Set-Content freshclam.conf -Encoding ascii
+          & "$dir\freshclam.exe" --config-file="$PWD\freshclam.conf" --datadir="$PWD\db"
+          if ($LASTEXITCODE) { throw 'No trusted signature database' }
+          & "$dir\clamscan.exe" --database="$PWD\db" --recursive scan
+          if ($LASTEXITCODE) { throw 'ClamAV error or detection' }
+      - name: Offline tests
+        if: always() && hashFiles('scan/LumaLAN.exe') != ''
+        run: cargo test --frozen --release
+      - name: Lints
+        if: always() && hashFiles('scan/LumaLAN.exe') != ''
+        run: cargo clippy --frozen --all-targets --features elevated -- -W clippy::undocumented_unsafe_blocks
