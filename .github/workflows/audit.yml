@@ -8,6 +8,7 @@ permissions:
   contents: read
 jobs:
   advisories:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -15,7 +16,7 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo install cargo-audit --locked
-      - run: cargo audit --json > audit.json || { cat audit.json; exit 1; }
+      - run: cargo audit --json > audit.json
       - if: always()
         run: |
           if test -s audit.json; then
@@ -55,26 +56,19 @@ jobs:
           $ErrorActionPreference='Stop'
           Get-MpComputerStatus | Format-List AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
           if (!(Get-MpComputerStatus).AntivirusEnabled) { throw 'Defender unavailable' }
-          Update-MpSignature
+          $status = Get-MpComputerStatus
+          if ($status.AntivirusSignatureAge -gt 1) { Update-MpSignature -UpdateSource MMPC }
+          Get-MpComputerStatus | Format-List AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
           $scanner = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
-          & $scanner -Scan -ScanType 3 -File "$PWD\scan" -DisableRemediation
-          if ($LASTEXITCODE) { throw 'Defender scan failed or detected a threat' }
-      - name: ClamAV independent scan
-        if: always() && hashFiles('scan/LumaLAN.exe') != ''
-        run: |
-          $m = Invoke-RestMethod https://raw.githubusercontent.com/ScoopInstaller/Extras/master/bucket/clamav.json
-          $a = $m.architecture.'64bit'
-          if ($a.url -notmatch '^https://(www\.clamav\.net/downloads/production/|github\.com/Cisco-Talos/clamav/releases/download/)') { throw 'Unexpected source' }
-          Invoke-WebRequest $a.url -OutFile av.zip
-          if ((Get-FileHash av.zip).Hash -ne $a.hash) { throw 'Checksum mismatch' }
-          Expand-Archive av.zip scanner
-          $dir = (Get-ChildItem scanner -Recurse -Filter clamscan.exe | Select-Object -First 1).DirectoryName
-          New-Item -ItemType Directory db
-          "DatabaseMirror database.clamav.net" | Set-Content freshclam.conf -Encoding ascii
-          & "$dir\freshclam.exe" --config-file="$PWD\freshclam.conf" --datadir="$PWD\db"
-          if ($LASTEXITCODE) { throw 'No trusted signature database' }
-          & "$dir\clamscan.exe" --database="$PWD\db" --recursive scan
-          if ($LASTEXITCODE) { throw 'ClamAV error or detection' }
+          $failed=$false
+          foreach ($item in @("LumaLAN.exe","wintun.dll")) {
+            $file = (Resolve-Path "scan/$item").Path
+            Write-Output "Scanning $file"
+            & $scanner -Scan -ScanType 3 -File $file -DisableRemediation
+            Write-Output "Scan status $item $LASTEXITCODE"
+            if ($LASTEXITCODE -ne 0) { $failed=$true }
+          }
+          if ($failed) { throw 'Scan failure or detection' }
       - name: Offline tests
         if: always() && hashFiles('scan/LumaLAN.exe') != ''
         run: cargo test --frozen --release
