@@ -1,0 +1,48 @@
+name: Check original Windows archive
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-archive.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch existing artifact and verify SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51667517520 -R "$GITHUB_REPOSITORY" -n windows
+          sha256sum --check SHA256SUMS.txt
+          sha256sum LumaLAN-1.0.0-windows-x64.zip
+          unzip -q LumaLAN-1.0.0-windows-x64.zip -d scan
+          sha256sum scan/*
+      - name: Scan extracted files with packaged signatures in an isolated container
+        run: |
+          docker pull clamav/clamav:stable
+          docker run --rm --network none --entrypoint clamscan -v "$PWD/scan:/samples:ro" clamav/clamav:stable --version
+          docker run --rm --network none --entrypoint clamscan -v "$PWD/scan:/samples:ro" clamav/clamav:stable -r /samples
+  defender:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - name: Inspect Defender availability
+        shell: pwsh
+        run: |
+          Get-MpComputerStatus | Format-List AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
+          if (!(Get-MpComputerStatus).AntivirusEnabled) { throw 'Defender unavailable' }
+      - name: Scan original package on Windows
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51667517520 -R "$env:GITHUB_REPOSITORY" -n windows
+          Expand-Archive LumaLAN-1.0.0-windows-x64.zip scan
+          Get-ChildItem scan | ForEach-Object { Write-Output "AUDIT $($_.Name) $((Get-FileHash $_).Hash) $((Get-AuthenticodeSignature $_).Status)" }
+          Update-MpSignature
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File "$PWD\scan" -DisableRemediation
+          if ($LASTEXITCODE) { throw 'Scan failure or detection' }
