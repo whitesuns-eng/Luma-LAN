@@ -1,0 +1,48 @@
+name: Publish verified 1.1.0
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-110.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Verify the tested Windows package and publish it once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          file=LumaLAN-1.1.0-windows-x64.zip
+          gh run download 51761282235 -n LumaLAN-1.1.0
+          echo "8286f26d6e4c11f5ce83c6a75f9bae80350a1796761cb2e53fb249adea064346  $file" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          unzip -t "$file"
+          cat > notes.md <<'END'
+          **[Download Luma LAN 1.1.0 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.1.0/LumaLAN-1.1.0-windows-x64.zip)** · Russian interface · English guide included
+
+          ### What's new
+          - Connection watchdog and hot standby monitor the current path and a backup.
+          - Burst protection temporarily increases packet recovery and duplication when enabled.
+          - Route lock keeps your preferred path while allowing emergency failover.
+          - Black Box keeps up to 15 minutes of diagnostics in memory. Copy a report from Settings → Advanced before disconnecting.
+
+          ### Install
+          Quit any older version from the tray, extract the entire ZIP and keep wintun.dll beside LumaLAN.exe. Windows requests administrator rights to create the network adapter. Use the same version on every computer. Only join trusted rooms.
+
+          The executable is unsigned. Verify the download with SHA256SUMS.txt. Do not disable antivirus protection. [Build and test results](https://github.com/whitesuns-eng/Luma-LAN/actions/runs/51761282235) · [Dependency audit](https://github.com/whitesuns-eng/Luma-LAN/actions/runs/51753487672) with unresolved advisories.
+          END
+          if ! gh release view v1.1.0 >/dev/null 2>&1; then
+            gh release create v1.1.0 "$file" SHA256SUMS.txt --target "$GITHUB_SHA" --title "Luma LAN 1.1.0" --notes-file notes.md
+          fi
+          gh release view v1.1.0 --json url,isDraft,isPrerelease,assets --jq '{url,isDraft,isPrerelease,assets:[.assets[].name]}'
+      - name: Verify anonymous download
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 4 'https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.1.0/LumaLAN-1.1.0-windows-x64.zip' -o public.zip
+          echo '8286f26d6e4c11f5ce83c6a75f9bae80350a1796761cb2e53fb249adea064346  public.zip' | sha256sum -c -

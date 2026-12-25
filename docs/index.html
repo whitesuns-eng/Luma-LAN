@@ -8,21 +8,24 @@
 <body><main><header><strong>LUMA <b>//</b> LAN</strong><nav><a href="#setup">SETUP</a><a href="#features">FEATURES</a><a href="https://github.com/whitesuns-eng/Luma-LAN">GITHUB ↗</a></nav></header>
 <section class="hero"><div><b class="k">01 / WINDOWS x64 &nbsp; + &nbsp; RUST</b><h1>LAN night.<br>Any distance<span style="color:var(--red)">.</span></h1>
 <p>Bring friends into the same virtual network. Create a private room, share the password and use the LAN mode in your favorite game.</p>
-<a class="cta" href="https://github.com/whitesuns-eng/Luma-LAN/releases">Get Luma LAN for Windows ↗</a><small>V1.0.0 &nbsp; / &nbsp; RUSSIAN UI &nbsp; / &nbsp; ADMIN REQUIRED</small></div>
+<a class="cta" href="https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.1.0/LumaLAN-1.1.0-windows-x64.zip">Download for Windows ↓</a><small>V1.1.0 &nbsp; / &nbsp; RUSSIAN UI &nbsp; / &nbsp; 8.82 MB ZIP</small><p style="font-size:14px;margin-top:12px"><a href="https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.1.0">Release notes &amp; checksum ↗</a></p></div>
 <div class="panel"><div class="line">ROOM / NIGHT SHIFT <span>EXAMPLE</span></div>
 <svg viewBox="0 0 400 240" role="img" aria-label="Two peers connected directly, with an alternate path through the room host"><defs><pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#484948"/></pattern></defs>
 <rect width="400" height="240" fill="url(#dots)"/><path d="M56 178L200 50 344 178" stroke="#dddcd5" stroke-dasharray="5 6" fill="none" stroke-width="2"/><path d="M56 178H344" stroke="#ff523d" stroke-width="4"/><g fill="#191a19" stroke="#f4f3ec" stroke-width="3"><circle cx="56" cy="178" r="11"/><circle cx="344" cy="178" r="11"/><rect x="189" y="39" width="22" height="22"/></g><g fill="#f4f3ec" font-family="monospace" text-anchor="middle" font-size="14"><text x="200" y="23">HOST</text><text x="56" y="215">YOU</text><text x="344" y="215">FRIEND</text><text x="200" y="159" fill="#ff735c">DIRECT LINK</text></g></svg>
 <div class="line">PRIMARY <span>PEER TO PEER</span></div><div class="line">BACKUP <span>VIA HOST</span></div></div></section>
 <section id="setup"><h2>Get everyone connected</h2><div class="grid">
-<article><b class="k">01 / INSTALL</b><h3>Unzip together</h3><p>Everyone needs the same version. Keep wintun.dll next to LumaLAN.exe and approve the Windows prompt to create the network adapter.</p></article>
+<article><b class="k">01 / INSTALL</b><h3>Extract the ZIP</h3><p>Everyone needs the same version. Keep wintun.dll next to LumaLAN.exe and approve the Windows prompt to create the network adapter.</p></article>
 <article><b class="k">02 / ROOM</b><h3>Share the room</h3><p>Click + and choose <strong lang="ru">Создать сеть</strong> to host. Friends choose <strong lang="ru">Войти в сеть</strong> and enter the same name and password. Keep the host online.</p></article>
 <article><b class="k">03 / PLAY</b><h3>Copy the virtual IP</h3><p>Start the game server on its virtual address. Click the address in Luma LAN to copy it, then use direct connect in the game with the correct port.</p></article></div>
 <p class="note">Only invite people you trust. Use a long, unique password. Members can reach services on the virtual adapter. Some games need a firewall rule or a manually entered IPv4 address.</p></section>
-<section id="features"><h2>When the connection gets rough</h2><div class="grid">
+<section id="features"><b class="k">NEW IN 1.1</b><h2>When the connection gets rough</h2><div class="grid">
+<article><h3>Watchdog &amp; hot standby</h3><p>Luma checks for missed replies every 40 ms and sends a larger probe to the backup once a second. Both paths may still share your Wi-Fi.</p></article>
+<article><h3>Route lock</h3><p>Keep a preferred path for a session. If it stops responding, Luma can switch to a backup and return after two seconds of stable replies.</p></article>
+<article><h3>Black Box</h3><p>Copy up to 15 minutes of network diagnostics before disconnecting. Logs stay in memory and exclude names, IP addresses, passwords and packet contents.</p></article></div><div class="grid">
 <article><h3>Alternate routes</h3><p>Peers try direct links. Luma compares latency, jitter and loss across available routes and can switch to a backup.</p></article>
 <article><h3>Packet recovery</h3><p>Interleaving spreads consecutive fragments across five groups. Parity can restore one missing fragment in each group.</p></article>
-<article><h3>Temporary duplication</h3><p>During trouble, a second path can carry extra copies. The receiver filters duplicates. This uses more bandwidth.</p></article>
+<article><h3>Burst protection</h3><p>After missed replies or failover, Luma boosts enabled recovery features for five seconds. Sending extra copies uses more bandwidth.</p></article>
 <article><h3>Adaptive buffering</h3><p>A short wait gives out-of-order packets a chance to catch up. In-order traffic passes through immediately.</p></article>
 <article><h3>Automatic reconnect</h3><p>The app rejoins your last room on launch. A running host reserves your IP for three minutes after a drop. Games may still time out.</p></article>
 <article><h3>Optional overlay</h3><p>Check ping, probe loss and disconnects without leaving the game. Drag the readout, adjust its opacity or leave it off by default.</p></article></div></section>
-<footer>LUMA LAN / 1.0.0 <a href="https://github.com/whitesuns-eng/Luma-LAN/issues">REPORT A PROBLEM ↗</a></footer></main></body></html>
+<footer>LUMA LAN / 1.1.0 <a href="https://github.com/whitesuns-eng/Luma-LAN/issues">REPORT A PROBLEM ↗</a></footer></main></body></html>
