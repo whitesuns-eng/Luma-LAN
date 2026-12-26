@@ -31,6 +31,7 @@ pub struct Peer {
 #[derive(Default, Clone)]
 pub struct Status {
     pub coordinator:u8,
+    pub directory_down:bool,
     pub discovery:BTreeMap<(u8,u16),Instant>,
     pub mtu:usize,
     pub roams:u64,
@@ -128,16 +129,78 @@ impl Drop for Monitor {
         self.0.abort();
     }
 }
+#[derive(Default,Clone)]
+struct Servers {
+    urls:Vec<RelayUrl>,
+    directory:Option<EndpointId>,
+    device:Option<[u8;32]>,
+}
+impl Servers {
+    fn parse(urls:&str,directory:&str)->Result<Self,String>{
+        let mut cfg=Self::default();
+        for item in urls.split_whitespace(){
+            if cfg.urls.len()>=4 {return Err("До четырёх адресов VPS через пробел.".into())}
+            let url=reqwest::Url::parse(item).map_err(|_|"Нужен адрес https://relay.example.org")?;
+            if !item.starts_with("https://") || url.scheme()!="https" || url.host_str().is_none()
+                || !url.username().is_empty() || url.password().is_some() || url.query().is_some()
+                || url.fragment().is_some() || url.path()!="/" || item.contains('@') || item.contains('\\'){
+                return Err("Нужен HTTPS-адрес без логина, пути и параметров.".into())
+            }
+            let relay:RelayUrl=url.as_str().parse().map_err(|_|"Некорректный адрес Iroh Relay")?;
+            if !cfg.urls.contains(&relay){cfg.urls.push(relay);}
+        }
+        let id=directory.trim();
+        if !id.is_empty(){
+            if cfg.urls.is_empty(){return Err("Сначала укажи адрес VPS.".into())}
+            cfg.directory=Some(id.parse().map_err(|_|"Проверь публичный ID координатора.")?);
+        }
+        Ok(cfg)
+    }
+    fn device_key(&self,i:usize)->Option<SecretKey>{
+        self.device.map(|key|SecretKey::from_bytes(blake3::keyed_hash(&key,format!("luma14/client/{i}").as_bytes()).as_bytes()))
+    }
+}
+pub(super) fn check_servers(urls:&str,dir:&str)->Result<(),String>{Servers::parse(urls,dir).map(|_|())}
+fn directory_key(k:&[u8;32],i:usize)->SecretKey{
+    SecretKey::from_bytes(blake3::keyed_hash(k,format!("luma21/host/{i}").as_bytes()).as_bytes())
+}
+pub(super) fn public_ids(room:&Room)->String {
+    let k=*blake3::keyed_hash(&derive(&room.name,&room.password),b"luma-hub-v1").as_bytes();
+    let cfg=Servers{device:Some(identity(room,&k).session),..Default::default()};
+    let mut ids:Vec<_>=(0..4).map(|i|cfg.device_key(i).unwrap().public().to_string()).collect();
+    if room.directory_id.trim().is_empty(){
+        ids.extend((0..2).map(|i|directory_key(&k,i).public().to_string()));
+    }
+    ids.join("\n")
+}
+#[cfg(test)]
+mod private_tests{
+    use super::*;
+    #[test]
+    fn private_config_and_ids(){
+        for value in ["http://example.org","https://guest@example.org","https://example.org/a","https://x/?y"]{
+            assert!(check_servers(value,"").is_err());
+        }
+        let mut room=Room{identity:"device1".into(),name:"game".into(),password:"test".into(),..Default::default()};
+        let a=public_ids(&room);assert_eq!(a.lines().count(),6);
+        room.identity="device2".into();let b=public_ids(&room);
+        assert_ne!(a.lines().next(),b.lines().next());assert_eq!(a.lines().last(),b.lines().last());
+        room.directory_id=a.lines().last().unwrap().into();
+        assert_eq!(public_ids(&room).lines().count(),4);
+        assert!(check_servers("https://example.org:8443",&room.directory_id).is_ok());
+        assert!(check_servers("",&room.directory_id).is_err());
+    }
+}
 struct Route {
     online: Arc<AtomicU8>,
     _monitor: Monitor,
     ep: Endpoint,
     addr: EndpointAddr,
 }
-async fn paths(key: [u8; 32], host: bool, online: Arc<AtomicU8>, view: View) -> Res<Vec<Route>> {
+async fn paths(key: [u8; 32], host: bool, online: Arc<AtomicU8>, view: View,servers:&Servers) -> Res<Vec<Route>> {
     let mut routes = vec![];
     for i in 0..4 {
-        routes.push(make_route(key, host, online.clone(), view.clone(), i).await?);
+        routes.push(make_route(key, host, online.clone(), view.clone(), i,servers).await?);
     }
     Ok(routes)
 }
@@ -147,18 +210,21 @@ async fn make_route(
     online: Arc<AtomicU8>,
     view: View,
     i: usize,
+    servers:&Servers,
 ) -> Res<Route> {
     let region = ["euc1", "use1", "usw1", "aps1"][i];
-    let id = SecretKey::from_bytes(
-        blake3::keyed_hash(&key, format!("luma21/host/{i}").as_bytes()).as_bytes(),
-    );
-    let relay: RelayUrl = format!("https://{region}-1.relay.n0.iroh-canary.iroh.link./").parse()?;
+    let id = directory_key(&key,i);
+    let relay:RelayUrl=if servers.urls.is_empty(){
+        format!("https://{region}-1.relay.n0.iroh-canary.iroh.link./").parse()?
+    }else{servers.urls[i%servers.urls.len()].clone()};
     let mut builder = Endpoint::builder()
         .clear_discovery()
         .alpns(vec![ALPN.to_vec()])
         .relay_mode(RelayMode::Custom(RelayMap::from_iter([relay.clone()])));
     if host {
         builder = builder.secret_key(id.clone());
+    }else if let Some(device)=servers.device_key(i){
+        builder=builder.secret_key(device);
     }
     let ep = builder.bind().await?;
     let e = ep.clone();
@@ -194,7 +260,7 @@ async fn make_route(
         online,
         _monitor: Monitor(monitor),
         ep,
-        addr: EndpointAddr::new(id.public()).with_relay_url(relay),
+        addr: EndpointAddr::new(servers.directory.unwrap_or_else(||id.public())).with_relay_url(relay),
     })
 }
 #[derive(Default,Clone)]
@@ -241,7 +307,7 @@ fn proof(k: &[u8; 32]) -> [u8; 32] {
 use crate::advanced::Options;
 use crate::fec;
 use iroh::{EndpointId, Watcher, endpoint::ConnectionType};
-const REG: [&str; 4] = ["EU", "US-E", "US-W", "AP"];
+const REG: [&str; 4] = ["A", "B", "C", "D"];
 type Port = mpsc::Sender<Vec<u8>>;
 type Lane = (u8, usize);
 type Directory = BTreeMap<u8, (String, BTreeMap<usize, EndpointId>, u32)>;
@@ -395,6 +461,7 @@ fn event(s: &mut Status, text: String) {
 }
 #[derive(Clone)]
 struct Router {
+    servers:Servers,
     hub:bool,
     local:Arc<Mutex<BTreeMap<usize,(Endpoint,EndpointAddr)>>>,
     host: bool,
@@ -407,7 +474,7 @@ impl Router {
     fn new(host: bool, nick: String, v: View, inject: Port, opts: Arc<Mutex<Options>>) -> Self {
         Self {
             host,
-            hub:false,local:Default::default(),
+            servers:Servers::default(),hub:false,local:Default::default(),
             view: v,
             board: Arc::new(Mutex::new(Board {
                 nick,
@@ -614,7 +681,7 @@ impl Router {
             }
         }
         s.discovery.retain(|_,t|t.elapsed()<Duration::from_secs(30));
-        if self.hub && s.my!=0 {s.note=if s.coordinator==s.my {"Хаб · координатор"} else {"Хаб · прямые соединения"}.into();} else if !self.host && s.my != 0 {
+        if self.hub && s.my!=0 {s.note=if s.directory_down {"VPS недоступен · повтор подключения"}else if s.coordinator==255 {"Хаб · координатор VPS"}else if s.coordinator==s.my {"Хаб · координатор"} else {"Хаб · прямые соединения"}.into();} else if !self.host && s.my != 0 {
             s.note = if b.selected.contains_key(&1) {
                 "Адаптер готов".into()
             } else {
@@ -1113,7 +1180,7 @@ p.ep.close().await;drop(p);
 online.fetch_and(!(1<<i),Ordering::Relaxed);
 r.view.lock().unwrap().nat[i].clear();
 loop{
-match make_route(k,r.host,online.clone(),r.view.clone(),i).await{
+match make_route(k,r.host,online.clone(),r.view.clone(),i,&r.servers).await{
 Ok(new)=>{p=new;break;}
 Err(_)=>sleep(Duration::from_secs(4)).await,
 }
@@ -1167,15 +1234,16 @@ impl Network {
         let online = Arc::new(AtomicU8::new(0));
         let opts = Arc::new(Mutex::new(options));
         let (inject, incoming) = mpsc::channel(512);
-        let hub=opts.lock().unwrap().mesh;
+        let servers=Servers::parse(&room.relays,&room.directory_id)?;
         let mut r = Router::new(
-            room.host && !hub,
+            false,
             room.nick.clone(),
             view.clone(),
             inject,
             opts.clone(),
         );
-        r.hub=hub;
+        r.hub=true;
+        r.servers=servers;
         let board = r.board.clone();
         let (s, o) = (view.clone(), online.clone());
         rt.spawn(async move {
@@ -1205,7 +1273,7 @@ fn identity(room: &Room, k: &[u8; 32]) -> Join {
 }
 async fn run(
     room: Room,
-    r: Router,
+    mut r: Router,
     online: Arc<AtomicU8>,
     incoming: mpsc::Receiver<Vec<u8>>,
 ) -> Res<()> {
@@ -1216,8 +1284,9 @@ async fn run(
         s.note = if r.hub {"Поиск участников хаба…"}else{"Поиск хоста… "}.into();
     }
     let k=if r.hub {*blake3::keyed_hash(&k,b"luma-hub-v1").as_bytes()}else{k};
-    let routes = paths(k, r.host, online, r.view.clone()).await?;
     let join = Arc::new(identity(&room, &k));
+    if !r.servers.urls.is_empty(){r.servers.device=Some(join.session);}
+    let routes = paths(k, r.host, online, r.view.clone(),&r.servers).await?;
     let endpoints: Vec<_> = routes.iter().map(|p| p.ep.clone()).collect();
     let _directory=r.hub.then(||hub::spawn(r.clone(),k,join.clone(),room.host));
     let worker = Monitor(tokio::spawn(serve(routes, r.clone(), k, join)));
@@ -1310,7 +1379,7 @@ mod tests {
                 tx,
                 Arc::new(Mutex::new(Options::default())),
             );
-            let routes = paths(k, id == 1, Arc::new(AtomicU8::new(0)), v)
+            let routes = paths(k, id == 1, Arc::new(AtomicU8::new(0)), v,&Servers::default())
                 .await
                 .unwrap();
             let j = Join {

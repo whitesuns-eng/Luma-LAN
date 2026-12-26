@@ -23,6 +23,10 @@ const DIM: C = C::from_rgb(92, 92, 89);
 struct Room {
     #[serde(default)]
     identity: String,
+    #[serde(default)]
+    relays: String,
+    #[serde(default)]
+    directory_id: String,
     name: String,
     password: String,
     nick: String,
@@ -307,7 +311,7 @@ impl App {
             ui.colored_label(
                 DIM,
                 if self.room.host {
-                    "Передай имя и пароль друзьям. В хабе 1.3 создатель может выйти."
+                    "Передай имя и пароль друзьям. Сеть работает и после твоего выхода."
                 } else {
                     "Введи имя сети и пароль. Ник выбери сам."
                 },
@@ -506,7 +510,7 @@ impl App {
                                 } else if coordinator!=0 && x.id==coordinator {
                                     "  ·  координатор"
                                 } else if coordinator==0 && x.id == 1 {
-                                    "  ·  хост"
+                                    ""
                                 } else {
                                     ""
                                 };
@@ -542,7 +546,7 @@ impl App {
                                     }
                                     if x.on && !x.me {
                                         self.prefs.index = i;
-                                        self.selected = if r.host || coordinator!=0 { x.id } else { 1 };
+                                        self.selected = x.id;
                                         *dirty = true;
                                     }
                                 }

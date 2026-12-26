@@ -1,8 +1,10 @@
 # Luma LAN
 
-## 1.3.0 hub preview
+## 1.4.0 preview
 
-Use the same mode on all PCs. Under Advanced, enable **Хаб 1.3** and reconnect to use the new room protocol. Disable it for legacy rooms with 1.2.2. The public download below is the stable build.
+Peer hubs are automatic. The old mesh setting is ignored. Upgrade all participants before connecting. The stable 1.2.2 room protocol is separate.
+
+For a private relay, go to Settings → Advanced → Свой ретранслятор / VPS. Choose a room, enter up to four HTTPS Iroh relay origins in the same order on each PC, save and reconnect. Empty fields use the standard servers. An optional pinned directory ID moves membership to a Linux VPS. See the [server guide](vps/README.md).
 
 Members connect directly to each other using four Iroh endpoints each. One participant maintains the directory, and another connected participant can take over. Game packets do not pass through the directory. The room cannot migrate a game server or keep a game running after its host exits. Simultaneous network partitions can lead to competing coordinators. Use trusted peers and a long random password.
 

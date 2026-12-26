@@ -1,49 +1,7 @@
 //! The rendezvous endpoints carry membership only. All data links are peer to peer.
 use super::*;
 
-type Keys=BTreeMap<usize,EndpointId>;
-#[derive(Clone,Serialize,Deserialize)]
-struct Entry { token:[u8;32], name:String, keys:Keys }
-#[derive(Serialize,Deserialize)]
-struct Hello { proof:[u8;32], preferred:u8, entry:Entry }
-#[derive(Clone,Default,Serialize,Deserialize)]
-struct Snapshot { leader:u8, members:BTreeMap<u8,Entry> }
-#[derive(Default)]
-struct Registry {
-    snapshot:Snapshot,
-    seen:BTreeMap<u8,Instant>,
-    reserved:BTreeMap<u8,([u8;32],Instant)>,
-}
-impl Registry {
-    fn join(&mut self,h:Hello,k:&[u8;32])->Res<u8>{
-        let e=h.entry;
-        if h.proof!=proof(k) || !(3..=24).contains(&e.name.trim().chars().count())
-            || e.name.chars().any(char::is_control) || e.keys.is_empty() || e.keys.keys().any(|&i|i>=4) {
-            return Err("Invalid hub membership".into());
-        }
-        let now=Instant::now();
-        self.seen.retain(|_,t|t.elapsed()<Duration::from_secs(40));
-        self.snapshot.members.retain(|id,_|self.seen.contains_key(id));
-        self.reserved.retain(|_,(_,t)|t.elapsed()<Duration::from_secs(180));
-        let id=self.reserved.iter().find(|(_,v)|v.0==e.token).map(|(&id,_)|id)
-            .or_else(||std::iter::once(h.preferred).chain(1..=254).find(|i|(1..=254).contains(i)&&!self.reserved.contains_key(i)))
-            .ok_or("Hub full")?;
-        self.seen.insert(id,now);
-        self.reserved.insert(id,(e.token,now));
-        self.snapshot.members.insert(id,e);
-        Ok(id)
-    }
-    fn refresh(&mut self,hello:Hello,k:&[u8;32])->Res<Snapshot>{
-        let id=self.join(hello,k)?;
-        self.snapshot.leader=id;
-        Ok(self.snapshot.clone())
-    }
-    fn inherit(snapshot:Snapshot)->Self{
-        let now=Instant::now();
-        Self{seen:snapshot.members.keys().map(|&id|(id,now)).collect(),
-            reserved:snapshot.members.iter().map(|(&id,e)|(id,(e.token,now))).collect(),snapshot}
-    }
-}
+include!("registry.rs");
 fn apply(r:&Router,s:&Snapshot,token:[u8;32])->Res<()>{
     let id=s.members.iter().find(|(_,e)|e.token==token).map(|(&id,_)|id).ok_or("Missing member")?;
     let mut b=r.board.lock().unwrap();
@@ -56,6 +14,7 @@ fn apply(r:&Router,s:&Snapshot,token:[u8;32])->Res<()>{
     let mut v=r.view.lock().unwrap();
     v.roster=s.members.iter().map(|(&id,e)|(id,e.name.clone())).collect();
     v.coordinator=s.leader;
+    v.directory_down=false;
     Ok(())
 }
 fn elected(b:&Board)->bool{
@@ -130,13 +89,19 @@ async fn directory(r:Router,k:[u8;32],j:Arc<Join>,creator:bool){
         }
         attempts.abort_all();
         if found {sleep(Duration::from_secs(5)).await;continue}
+        if r.servers.directory.is_some(){
+            let mut s=r.view.lock().unwrap();
+            s.note="Координатор VPS недоступен · повтор подключения".into();
+            s.directory_down=true;
+        }
+        if r.servers.directory.is_some(){sleep(Duration::from_secs(3)).await;continue}
         misses+=1;
         let promote=if my==0 {creator || (j.preferred>0 && misses>=3)} else {eligible && misses>=2 && elected(&r.board.lock().unwrap())};
         if promote {
             let db=Arc::new(Mutex::new(Registry::inherit(snapshot.clone())));
             let online=Arc::new(AtomicU8::new(0));
             for i in 0..2 {
-                if let Ok(p)=make_route(k,true,online.clone(),View::default(),i).await {
+                if let Ok(p)=make_route(k,true,online.clone(),View::default(),i,&r.servers).await {
                     let (rc,store)=(r.clone(),db.clone());
                     listeners.spawn(async move{listener(p.ep.clone(),rc,store,k).await;drop(p);});
                 }

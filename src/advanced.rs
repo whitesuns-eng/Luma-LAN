@@ -5,6 +5,7 @@ pub struct Options {
     pub duplicate: bool,
     pub burst:bool,
     pub smooth: bool,
+    #[serde(skip)]
     pub mesh: bool,
     pub smart: bool,
     pub fec: bool,
@@ -25,6 +26,10 @@ impl Default for Options {
 pub struct Panel {
     room: usize,
     peer: u8,
+    relay_room:Option<usize>,
+    urls:String,
+    directory:String,
+    feedback:String,
     trial: Option<(usize, u8, std::time::Instant)>,
 }
 fn chart(ui: &mut egui::Ui, title: &str, values: Vec<f32>, unit: &str) {
@@ -72,9 +77,7 @@ impl App {
         dirty: &mut bool,
     ) {
         let o = &mut self.prefs.advanced;
-        let mut changed = ui
-            .checkbox(&mut o.mesh, "Хаб 1.3 · равноправные участники (после переподключения)")
-            .changed();
+        let mut changed=false;
         changed |= ui
             .checkbox(&mut o.smart, "Smart Routing · выбор маршрута")
             .changed();
@@ -95,7 +98,42 @@ impl App {
                 n.options(o.clone());
             }
         }
-        ui.small("Одинаковый режим нужен всей сети. Для клиентов 1.2.2 отключите хаб у всех.");
+        ui.small("Хаб работает автоматически. Все участники могут принимать соединения.");
+        if !self.prefs.rooms.is_empty() {
+            ui.collapsing("Свой ретранслятор / VPS",|ui|{
+                let p=&mut self.panel;
+                let mut index=p.relay_room.unwrap_or(self.prefs.index).min(self.prefs.rooms.len()-1);
+                egui::ComboBox::from_id_salt("relay-room").selected_text(&self.prefs.rooms[index].name).show_ui(ui,|ui|{
+                    for (i,room) in self.prefs.rooms.iter().enumerate(){ui.selectable_value(&mut index,i,&room.name);}
+                });
+                let room=&mut self.prefs.rooms[index];
+                if p.relay_room!=Some(index){
+                    p.relay_room=Some(index);p.urls=room.relays.clone();
+                    p.directory=room.directory_id.clone();p.feedback.clear();
+                }
+                ui.label("Адреса Iroh Relay · до четырёх через пробел");
+                ui.add(egui::TextEdit::singleline(&mut p.urls).desired_width(f32::INFINITY).hint_text("https://relay.example.org"));
+                ui.label("Публичный ID постоянного координатора · необязательно");
+                ui.add(egui::TextEdit::singleline(&mut p.directory).desired_width(f32::INFINITY).hint_text("Пусто — выбор среди участников"));
+                ui.small("Одинаковые адреса и порядок на всех ПК. Пустые поля возвращают стандартные серверы.");
+                let validation=check_servers(&p.urls,&p.directory);
+                if let Err(e)=&validation{ui.colored_label(RED,e);}
+                ui.horizontal_wrapped(|ui|{
+                    if ui.add_enabled(validation.is_ok(),egui::Button::new("Сохранить")).clicked(){
+                        room.relays=p.urls.trim().to_owned();room.directory_id=p.directory.trim().to_owned();
+                        *dirty=true;p.feedback="Сохранено. Переподключись к сети.".into();
+                    }
+                    if ui.button("Сбросить поля").clicked(){p.urls.clear();p.directory.clear();p.feedback="Нажми «Сохранить» для сброса.".into();}
+                    if ui.button("Копировать ID для VPS").clicked(){
+                        if room.identity.is_empty(){room.identity=device::code();*dirty=true;}
+                        let mut draft=room.clone();draft.directory_id=p.directory.clone();
+                        ui.ctx().copy_text(public_ids(&draft));p.feedback="Публичные ID скопированы для members.txt".into();
+                    }
+                    ui.hyperlink_to("Инструкция","https://github.com/whitesuns-eng/Luma-LAN/tree/main/vps");
+                });
+                if !p.feedback.is_empty(){ui.small(&p.feedback);}
+            });
+        }
         ui.separator();
         let p = &mut self.panel;
         if !states.contains_key(&p.room) {
@@ -114,7 +152,7 @@ impl App {
             });
         let s = &states[&p.room];
         let t=&s.traffic;
-        if s.coordinator!=0 {ui.small(format!("Координатор 10.186.{}.{} · игровые пакеты идут напрямую",s.subnet,s.coordinator));}
+        if s.coordinator==255 {ui.small("Постоянный координатор · VPS");}else if s.coordinator!=0 {ui.small(format!("Координатор 10.186.{}.{} · игровые пакеты идут напрямую",s.subnet,s.coordinator));}
         ui.small(format!("Smart MTU · фрагмент {} Б   /   смен сети {}",s.mtu,s.roams));
         if !s.discovery.is_empty(){
             ui.collapsing("LAN Discovery · рассылки за 30 с",|ui|{
