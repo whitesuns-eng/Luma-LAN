@@ -2,7 +2,7 @@ name: Windows preview
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'preview/1.5-admin']
     paths: ['src/**','Cargo.toml','Cargo.lock','.github/workflows/preview.yml']
 permissions:
   contents: read

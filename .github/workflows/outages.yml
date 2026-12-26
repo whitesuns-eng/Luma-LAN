@@ -2,7 +2,7 @@ name: Compare 1.4 and 1.5 outages and traffic
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'preview/1.5-admin']
     paths: ['.github/workflows/outages.yml', '.github/bench/**']
 permissions:
   contents: read
