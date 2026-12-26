@@ -250,7 +250,7 @@ mod tests{
     #[tokio::test]
     #[ignore]
     async fn live_release_download(){
-        let p=check("0.0.0").await.unwrap().unwrap();
+        let p=check("1.2.1").await.unwrap().unwrap();
         assert_eq!(p.version,VERSION);
         println!("{} {}",p.version,p.digest);
     }

@@ -1,4 +1,4 @@
-name: Live update client check 1.2.1
+name: Live update client check 1.2.2
 on:
   workflow_dispatch:
   push:
