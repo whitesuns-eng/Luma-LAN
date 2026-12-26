@@ -33,6 +33,11 @@ impl Registry {
         self.snapshot.members.insert(id,e);
         Ok(id)
     }
+    fn refresh(&mut self,hello:Hello,k:&[u8;32])->Res<Snapshot>{
+        let id=self.join(hello,k)?;
+        self.snapshot.leader=id;
+        Ok(self.snapshot.clone())
+    }
     fn inherit(snapshot:Snapshot)->Self{
         let now=Instant::now();
         Self{seen:snapshot.members.keys().map(|&id|(id,now)).collect(),
@@ -101,12 +106,8 @@ async fn directory(r:Router,k:[u8;32],j:Arc<Join>,creator:bool){
         let hello=Hello{proof:proof(&k),preferred:if my!=0{my}else if creator{1}else{j.preferred},
             entry:Entry{token,name:j.nick.clone(),keys:routes.iter().map(|(&i,(ep,_))|(i,ep.id())).collect()}};
         if let Some(db)=&leader {
-            let state={
-                let mut d=db.lock().unwrap();
-                if let Ok(id)=d.join(hello,&k){d.snapshot.leader=id;}
-                d.snapshot.clone()
-            };
-            let _=apply(&r,&state,token);
+            let state=db.lock().unwrap().refresh(hello,&k);
+            if let Ok(state)=state {let _=apply(&r,&state,token);}
             sleep(Duration::from_secs(1)).await;
             continue
         }
@@ -130,7 +131,7 @@ async fn directory(r:Router,k:[u8;32],j:Arc<Join>,creator:bool){
         attempts.abort_all();
         if found {sleep(Duration::from_secs(5)).await;continue}
         misses+=1;
-        let promote=if my==0 {creator || (j.preferred>0 && misses>=3)} else {eligible&&misses>=2};
+        let promote=if my==0 {creator || (j.preferred>0 && misses>=3)} else {eligible && misses>=2 && elected(&r.board.lock().unwrap())};
         if promote {
             let db=Arc::new(Mutex::new(Registry::inherit(snapshot.clone())));
             let online=Arc::new(AtomicU8::new(0));
@@ -203,7 +204,10 @@ mod tests{
             ea.close().await;
             while b.board.lock().unwrap().selected.contains_key(&1)||c.board.lock().unwrap().selected.contains_key(&1){sleep(Duration::from_millis(20)).await;}
             assert!(elected(&b.board.lock().unwrap()));assert!(!elected(&c.board.lock().unwrap()));
+            eb.network_change().await;
             b.route(udp(2,3),0);assert_eq!(cr.recv().await.unwrap(),udp(2,3));
+            let mut mdns=udp(2,255);mdns[16..20].copy_from_slice(&[224,0,0,251]);
+            b.route(mdns.clone(),0);assert_eq!(cr.recv().await.unwrap(),mdns);
             c.route(udp(3,255),0);assert_eq!(br.recv().await.unwrap(),udp(3,255));
             assert!(b.view.lock().unwrap().discovery.contains_key(&(3,27015)));
             let mut db=Registry::inherit(first.snapshot);
@@ -218,6 +222,7 @@ mod tests{
     }
 }
 #[cfg(test)]
+#[allow(dead_code)]
 pub(super) fn bench_sync(a:Router,b:Router)->Monitor{
     Monitor(tokio::spawn(async move{
         let dir=Endpoint::builder().clear_discovery().relay_mode(RelayMode::Disabled)
@@ -225,11 +230,11 @@ pub(super) fn bench_sync(a:Router,b:Router)->Monitor{
         let addr=EndpointAddr::from_parts(dir.id(),[iroh::TransportAddr::Ip(dir.bound_sockets().into_iter().find(|x|x.is_ipv4()).unwrap())]);
         let db=Arc::new(Mutex::new(Registry::default()));
         let hello=|id:u8,r:&Router|Hello{proof:proof(&[9;32]),preferred:id,entry:Entry{token:[id;32],name:format!("peer{id}"),keys:r.local.lock().unwrap().iter().map(|(&i,(e,_))|(i,e.id())).collect()}};
-        db.lock().unwrap().join(hello(1,&a),&[9;32]).unwrap();
-        db.lock().unwrap().snapshot.leader=1;
-        let _server=Monitor(tokio::spawn(listener(dir,a.clone(),db,[9;32])));
+        db.lock().unwrap().refresh(hello(1,&a),&[9;32]).unwrap();
+        let _server=Monitor(tokio::spawn(listener(dir,a.clone(),db.clone(),[9;32])));
         let ep=b.local.lock().unwrap()[&0].0.clone();
         loop{
+            db.lock().unwrap().refresh(hello(1,&a),&[9;32]).unwrap();
             let data=serde_json::to_vec(&hello(2,&b)).unwrap();
             let state=fetch(ep.clone(),addr.clone(),b.clone(),data).await.unwrap();
             apply(&a,&state,[1;32]).unwrap();apply(&b,&state,[2;32]).unwrap();

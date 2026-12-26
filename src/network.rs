@@ -230,7 +230,7 @@ async fn send(c: &Connection, d: &[u8],r:&Router) -> Res<()> {
     Ok(())
 }
 async fn read(c: &Connection,r:&Router) -> Res<Vec<u8>> {
-    let bytes=c.accept_uni().await?.read_to_end(65536).await?;
+    let bytes=c.accept_uni().await?.read_to_end(if r.hub{262144}else{65536}).await?;
     r.view.lock().unwrap().traffic.record(false,bytes.len(),bytes.len());
     Ok(bytes)
 }

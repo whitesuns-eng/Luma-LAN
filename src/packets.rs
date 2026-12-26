@@ -42,9 +42,6 @@ impl Inbox {
         )
     }
 }
-pub fn frames(b: &[u8], seq: u32) -> impl Iterator<Item = Vec<u8>> + '_ {
-    sized_frames(b,seq,1060)
-}
 pub fn sized_frames(b:&[u8],seq:u32,size:usize)->impl Iterator<Item=Vec<u8>>+'_ {
     b.chunks(size).enumerate().map(move |(i, chunk)| {
         let mut d = Vec::with_capacity(chunk.len() + 6);

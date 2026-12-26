@@ -74,7 +74,7 @@ mod wire_bench {
             delays.sort_unstable();
             let us=|pct:usize|delays.get(delays.len()*pct/100).copied().unwrap_or_default();
             println!("TRAFFIC {} active={active} ms={} up={} down={} control={} datagrams={} sent={sent} got={} p50us={} p95us={}",env!("CARGO_PKG_VERSION"),at.elapsed().as_millis(),after.up-before.up,after.down-before.down,after.control_up+after.control_down-before.control_up-before.control_down,after.datagrams-before.datagrams,delays.len(),us(50),us(95));
-            assert_eq!(jobs.len(),10);assert!(!sync.0.is_finished());
+            assert_eq!(jobs.len(),10);assert!(!sync.0.is_finished());assert_eq!(a.view.lock().unwrap().coordinator,1);assert_eq!(b.view.lock().unwrap().coordinator,1);
             assert_eq!(a.board.lock().unwrap().lanes.len(),4);
             assert!(after.control_up>before.control_up && after.control_down>before.control_down);
             if active {assert!(delays.len()>1800);}
