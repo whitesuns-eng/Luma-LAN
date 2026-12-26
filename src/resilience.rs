@@ -98,6 +98,7 @@ impl Router {
 }
 impl Board {
     fn limit(p: &Path) -> u64 {
+        if p.h.idle {return 240;}
         (45 + p.h.rtt.saturating_sub(50)/4 + (p.h.jitter as u64).min(50)*2).min(220)
     }
     pub(super) fn stale(p: &Path) -> bool {
@@ -122,6 +123,7 @@ impl Board {
         }
     }
     pub(super) fn forward(&mut self, id: u8, d: Vec<u8>, duplicate: bool) -> bool {
+        self.activity.insert(id,Instant::now());
         let current=self.selected.get(&id).copied();
         let primary=current.and_then(|i|self.lanes.get(&(id,i)).map(|p|(i,p)));
         let preferred=primary.filter(|(_,p)| p.h.ready&&!Self::stale(p)&&!p.tx.is_closed()&&p.tx.capacity()>=64);
@@ -131,7 +133,7 @@ impl Board {
         let Some(i)=chosen else {return false;};
         let Some(path)=self.lanes.get(&(id,i)) else {return false;};
         let age = path.ack.elapsed().as_millis();
-        let deadline=30+(path.h.jitter as u128).min(25);
+        let deadline=if path.h.idle {180} else {30+(path.h.jitter as u128).min(25)};
         let risk = age >= deadline || path.h.loss >= 3. || path.h.jitter >= 20.;
         let window = self.protect.entry(id).or_insert(None);
         if risk && window.is_none_or(|t| t.elapsed().as_secs() >= 6) {

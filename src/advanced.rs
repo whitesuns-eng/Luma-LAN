@@ -88,7 +88,7 @@ impl App {
             .checkbox(&mut o.smooth, "Адаптивный буфер джиттера")
             .changed();
         changed |= ui.checkbox(&mut o.burst,"Burst Protection · защита на 5 с").changed();
-        ui.small("Watchdog проверяет связь каждые 40 мс. Hot Standby проверяет резерв пакетами 1 КБ. Защита использует включённые FEC и дублирование.");
+        ui.small("При простое проверки реже. Резервные маршруты используют короткие пробы и периодически проверяются полным пакетом.");
         if changed {
             *dirty = true;
             for n in self.nets.values() {
@@ -113,6 +113,14 @@ impl App {
                 }
             });
         let s = &states[&p.room];
+        let t=&s.traffic;
+        let mib=|v:u64|v as f64/1048576.;
+        ui.group(|ui|{
+            ui.strong("Трафик сети за сеанс");
+            ui.label(format!("Входящий {:.3} МиБ   /   Исходящий {:.3} МиБ",mib(t.down),mib(t.up)));
+            ui.label(format!("Из них служебный ↓ {:.3} МиБ   ↑ {:.3} МиБ",mib(t.control_down),mib(t.control_up)));
+            ui.small("Уровень Luma, без заголовков транспорта. FEC и копии входят в данные.");
+        });
         ui.label(format!(
             "Смен маршрута {} · обрывов {} · восстановлений {}",
             s.switches, s.drops, s.restored

@@ -77,3 +77,9 @@ Black Box automatically records incident phases for isolated stalls, shared outa
 Active and hot standby probes run every 20 ms, or 10 ms during instability. Cold lanes stay at 40 ms. Smart routing weighs jitter and can leave an unstable lane before the hard timeout. Warm reserves favor a mix of direct and relay paths when available. They may share the same internet connection.
 
 Luma keeps the route for up to six seconds during a shared interruption. During silence it retains up to four recent unfragmented unicast UDP packets per peer for less than 45 ms. The game controls its own session timeout. Faster checks increase control traffic. No extra mode is required.
+
+## 1.5.0 preview
+
+Idle lanes reduce heartbeat frequency after three quiet seconds. Compatible peers can attach a probe to game traffic, merge loss measurements with standby checks and send shorter checks between full-size probes. Older peers keep the original frame formats.
+
+Advanced shows per-network session totals in MiB. Counters include Luma datagrams and successful application stream reads and writes. FEC, fragmentation and duplicate game data count as data. Control includes diagnostic probes, roster traffic and embedded heartbeat bytes. These figures exclude IP, UDP, QUIC and relay framing, transport handshakes and retransmissions.

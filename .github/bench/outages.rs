@@ -48,7 +48,7 @@ mod outage_bench {
                             if !blocked(i){p.ack=Instant::now();}
                         }
                     }
-                    if t%(if native && env!("CARGO_PKG_VERSION")=="1.4.0" {10}else{15})==0 {r.maintenance();}
+                    if t%(if native {10}else{15})==0 {r.maintenance();}
                     if t%20!=0 {continue}
                     total+=1;
                     if native {

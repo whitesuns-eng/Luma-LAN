@@ -28,6 +28,7 @@ pub struct Peer {
 }
 #[derive(Default, Clone)]
 pub struct Status {
+    pub traffic:Traffic,
     pub diag: BTreeMap<u8, Report>,
     pub log: VecDeque<String>,
     pub switches: u64,
@@ -187,14 +188,42 @@ async fn make_route(
         addr: EndpointAddr::new(id.public()).with_relay_url(relay),
     })
 }
-async fn send(c: &Connection, d: &[u8]) -> Res<()> {
+#[derive(Default,Clone)]
+pub struct Traffic {
+    pub up:u64, pub down:u64, pub control_up:u64, pub control_down:u64,
+    pub datagrams:u64,
+}
+impl Traffic {
+    fn record(&mut self,out:bool,len:usize,control:usize) {
+        if out {self.up+=len as u64;self.control_up+=control as u64;}
+        else {self.down+=len as u64;self.control_down+=control as u64;}
+    }
+    fn packet(&mut self,out:bool,d:&[u8]){
+        self.datagrams+=1;
+        let control=match d.first(){Some(6)=>0,Some(15)=>4.min(d.len()),_=>d.len()};
+        self.record(out,d.len(),control);
+    }
+}
+fn emit(c:&Connection,r:&Router,d:Vec<u8>)->Res<()>{
+    let len=d.len();
+    let code=d.first().copied();
+    c.send_datagram(d.into())?;
+    let mut s=r.view.lock().unwrap();
+    s.traffic.datagrams+=1;
+    s.traffic.record(true,len,match code{Some(6)=>0,Some(15)=>4,_=>len});
+    Ok(())
+}
+async fn send(c: &Connection, d: &[u8],r:&Router) -> Res<()> {
     let mut s = c.open_uni().await?;
     s.write_all(d).await?;
     s.finish()?;
+    r.view.lock().unwrap().traffic.record(true,d.len(),d.len());
     Ok(())
 }
-async fn read(c: &Connection) -> Res<Vec<u8>> {
-    Ok(c.accept_uni().await?.read_to_end(65536).await?)
+async fn read(c: &Connection,r:&Router) -> Res<Vec<u8>> {
+    let bytes=c.accept_uni().await?.read_to_end(65536).await?;
+    r.view.lock().unwrap().traffic.record(false,bytes.len(),bytes.len());
+    Ok(bytes)
 }
 fn proof(k: &[u8; 32]) -> [u8; 32] {
     *blake3::keyed_hash(k, b"guest access").as_bytes()
@@ -224,6 +253,7 @@ pub struct Report {
 }
 #[derive(Default, Clone)]
 struct Health {
+    idle:bool,
     rtt: u64,
     loss: f32,
     jitter: f32,
@@ -250,6 +280,7 @@ struct Path {
 }
 #[derive(Default)]
 struct Board {
+    activity:BTreeMap<u8,Instant>,
     guard: guard::Guard,
     origin: u32,
     numbers: BTreeMap<u8, u64>,
@@ -607,6 +638,7 @@ async fn roster_task(c: Connection, r: Router) -> Res<()> {
     loop {
         let mut stream = c.accept_uni().await?;
         let Ok(Ok(bytes)) = timeout(Duration::from_secs(3), stream.read_to_end(65536)).await else { continue };
+        r.view.lock().unwrap().traffic.record(false,bytes.len(),bytes.len());
         let msg: Roster = serde_json::from_slice(&bytes)?;
         let mut b = r.board.lock().unwrap();
         if b.epoch != msg.epoch || b.stamp >= msg.serial {
@@ -707,7 +739,7 @@ async fn pump(
             while updates.changed().await.is_ok() {
                 let snapshot = updates.borrow_and_update().clone();
                 if let Some(bytes) = snapshot {
-                    if !matches!(timeout(Duration::from_secs(3),send(&conn,&bytes)).await, Ok(Ok(_))) {
+                    if !matches!(timeout(Duration::from_secs(3),send(&conn,&bytes,&router)).await, Ok(Ok(_))) {
                         router.board.lock().unwrap().guard.note(id,format!("roster_send_failed lane={i}"));
                     }
                 }
@@ -718,6 +750,11 @@ async fn pump(
     let mut fast = tokio::time::interval(Duration::from_millis(20));
     fast.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut warm=tokio::time::interval(Duration::from_secs(1));
+    let mut compact=false;
+    let started=Instant::now();
+    let mut sent_at=started;
+    let mut game_probe=false;
+    let mut warm_round=0u32;
     warm.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut nonce = 0u32;
     let mut confirmed = 0u32;
@@ -744,47 +781,81 @@ async fn pump(
         tokio::select! {
         _=warm.tick()=>{
             let standby={let b=r.board.lock().unwrap();b.warming(id,i)};
-            if standby {let mut d=vec![0u8;1000];d[0]=9;d[1..5].copy_from_slice(&nonce.to_be_bytes());c.send_datagram(d.into())?;}
+            if standby && !compact {let mut d=vec![0u8;1000];d[0]=9;d[1..5].copy_from_slice(&nonce.to_be_bytes());emit(c,r,d)?;}
         }
         _=fast.tick()=>{
-        let hot={let b=r.board.lock().unwrap();b.selected.get(&id)==Some(&i)||b.warming(id,i)};
-        fast.reset_after(Duration::from_millis(pulse_ms(&h,last.elapsed().as_millis() as u64,hot)));
-        nonce=nonce.wrapping_add(1);let mut data=vec![7];data.extend(nonce.to_be_bytes());c.send_datagram(data.into())?;} frame=rx.recv()=>{
+        let (hot,idle)={
+            let mut board=r.board.lock().unwrap();
+            let hot=board.selected.get(&id)==Some(&i)||board.warming(id,i);
+            let idle=board.activity.get(&id).unwrap_or(&started).elapsed()>=Duration::from_secs(3)
+                && h.ready && h.loss<2. && h.jitter<12. && last.elapsed()<Duration::from_millis(210);
+            if let Some(p)=board.lanes.get_mut(&(id,i)){if p.connection==tag {p.h.idle=idle;}}
+            (hot,idle)
+        };
+        h.idle=idle;
+        let period=pulse_ms(&h,last.elapsed().as_millis() as u64,hot);
+        fast.reset_after(Duration::from_millis(if idle{20}else{period}));
+        if idle && sent_at.elapsed()<Duration::from_millis(120){continue}
+        if game_probe && sent_at.elapsed()<Duration::from_millis(period) {
+            fast.reset_after(Duration::from_millis(period).saturating_sub(sent_at.elapsed()).max(Duration::from_millis(1)));
+            continue
+        }
+        game_probe=false;sent_at=Instant::now();
+        nonce=nonce.wrapping_add(1);let mut data=vec![7];data.extend(nonce.to_be_bytes());emit(c,r,data)?;} frame=rx.recv()=>{
         let Some(d)=frame else{break};seq=seq.wrapping_add(1);tx+=d.len()as u64;
         for part in frames(&d,seq){
-        let(data,extra)=enc.encode(&part,h.block);c.send_datagram([&[6u8][..],&data].concat().into())?;
-        if let Some(p)=extra{overhead+=p.len()as u64;c.send_datagram([&[6u8][..],&p].concat().into())?;}
+        let(data,extra)=enc.encode(&part,h.block);
+        if compact && sent_at.elapsed()>=Duration::from_millis(15) && data.len()<=1100 {
+            nonce=nonce.wrapping_add(1);
+            let mut packet=vec![15];packet.extend(nonce.to_be_bytes());packet.extend(&data);
+            emit(c,r,packet)?;game_probe=true;sent_at=Instant::now();
+            fast.reset_after(Duration::from_millis(pulse_ms(&h,last.elapsed().as_millis() as u64,true)));
+        } else {emit(c,r,[&[6u8][..],&data].concat())?;}
+        if let Some(p)=extra{overhead+=p.len()as u64;emit(c,r,[&[6u8][..],&p].concat())?;}
         }
         }
-        _=flush.tick()=>{for p in enc.flush_all(h.block!=0){overhead+=p.len()as u64;c.send_datagram([&[6u8][..],&p].concat().into())?;}}
+        _=flush.tick()=>{for p in enc.flush_all(h.block!=0){overhead+=p.len()as u64;emit(c,r,[&[6u8][..],&p].concat())?;}}
         _=test_tick.tick(),if checking.is_some()=>{
         if let Some((token,start))=checking{
         let end=start.elapsed()>=Duration::from_secs(2);
         let mut b=vec![if end{4}else{3}];b.extend(token.to_be_bytes());
         if !end{b.resize(1000,0);}else{checking=None}
-        c.send_datagram(b.into())?;
+        emit(c,r,b)?;
         }
         }
         msg=c.read_datagram()=>{
         let data=msg?;
+        r.view.lock().unwrap().traffic.packet(false,&data);
         if data.len()<5{continue}
         let num=u32::from_be_bytes(data[1..5].try_into()?);
-        match data[0]{9 if data.len()==1000=>{let mut b=data[..5].to_vec();b[0]=10;c.send_datagram(b.into())?;} 10 if data.len()==5=>{if num<=nonce&&nonce-num<50{r.board.lock().unwrap().guard.warm.insert((id,i),Instant::now());}} 7 if data.len()==5=>{let mut b=data.to_vec();b[0]=8;c.send_datagram(b.into())?;} 8 if data.len()==5&&num>confirmed&&num<=nonce=>{let missed=confirmed!=0&&num-confirmed>=3;
+        match data[0]{
+        11 if data.as_ref()==b"\x0bLL15"=>{emit(c,r,b"\x0cLL15".to_vec())?;}
+        12 if data.as_ref()==b"\x0cLL15"=>{compact=true;}
+        13 if matches!(data.len(),64|1000)=>{remote_loss=data[5] as f32;let mut reply=data[..6].to_vec();reply[0]=14;emit(c,r,reply)?;}
+        9 if data.len()==1000=>{let mut b=data[..5].to_vec();b[0]=10;emit(c,r,b)?;} 10 if data.len()==5=>{if num<=nonce&&nonce-num<50{r.board.lock().unwrap().guard.warm.insert((id,i),Instant::now());}} 7 if data.len()==5=>{let mut b=data.to_vec();b[0]=8;emit(c,r,b)?;} 8 if data.len()==5&&num>confirmed&&num<=nonce=>{let missed=confirmed!=0&&num-confirmed>=3;
         confirmed=num;last=Instant::now();h.ready=true;let (burst,duplicate)={let o=r.opts.lock().unwrap();(o.burst,o.duplicate)};
         let mut b=r.board.lock().unwrap();
         if missed&&burst&&b.selected.get(&id)==Some(&i){b.guard.burst(id);}if let Some(p)=b.lanes.get_mut(&(id,i)){if p.connection==tag{
             p.ack=last;p.h.ready=true;
             if b.pending.contains_key(&id) && b.selected.contains_key(&id){b.resume_recent(id,duplicate);}
         }}}
-        0 if data.len()==6=>{remote_loss=data[5]as f32;let mut b=data.to_vec();b[0]=1;c.send_datagram(b.into())?;}
-        1 if data.len()==6=>{if let Some((_,ok))=probes.iter_mut().find(|(j,_)|*j==num){
-        if !*ok{*ok=true;last=Instant::now();h.ready=true;}}
+        0 if data.len()==6=>{remote_loss=data[5]as f32;let mut b=data.to_vec();b[0]=1;emit(c,r,b)?;}
+        1|14 if data.len()==6=>{if let Some((_,ok))=probes.iter_mut().find(|(j,_)|*j==num){
+        if !*ok{*ok=true;last=Instant::now();h.ready=true;
+            if data[0]==14 && ping.wrapping_sub(num)<4 {r.board.lock().unwrap().guard.warm.insert((id,i),last);}
+        }}
         }
         3 if data.len()==1000=>{if incoming_test.is_none_or(|(t,_)|t!=num){incoming_test=Some((num,0));}if let Some((_,n))=&mut incoming_test{*n=n.saturating_add(1000);}}
-        4 if data.len()==5=>{if let Some((token,n))=incoming_test.take(){if token==num{let mut b=vec![5];b.extend(token.to_be_bytes());b.extend(n.to_be_bytes());c.send_datagram(b.into())?;}}}
+        4 if data.len()==5=>{if let Some((token,n))=incoming_test.take(){if token==num{let mut b=vec![5];b.extend(token.to_be_bytes());b.extend(n.to_be_bytes());emit(c,r,b)?;}}}
         5 if data.len()==9=>{let mut b=r.board.lock().unwrap();if b.test_token==Some((id,num)){b.test_token=None;let n=u32::from_be_bytes(data[5..9].try_into()?);
         r.view.lock().unwrap().diag.entry(id).or_default().measured=Some(n as f64*8./2e6);}}
-        6=>{for frame in dec.receive(&data[1..]){if let Some(d)=inbox.push(&frame){received+=d.len()as u64;r.deliver(id,d);}}} _=>{}
+        6|15 if data.len()>5=>{
+            let offset=if data[0]==15{let mut ack=data[..5].to_vec();ack[0]=8;emit(c,r,ack)?;5}else{1};
+            for frame in dec.receive(&data[offset..]){if let Some(d)=inbox.push(&frame){
+                r.board.lock().unwrap().activity.insert(id,Instant::now());
+                received+=d.len()as u64;r.deliver(id,d);
+            }}
+        } _=>{}
         }
         }
         _=beat.tick()=>{
@@ -826,14 +897,22 @@ async fn pump(
         recovered=dec.recovered;tx=0;received=0;overhead=0;
         }
         ping=ping.wrapping_add(1);probes.push_back((ping,false));if probes.len()>62{probes.pop_front();}
-        let mut b=vec![0];b.extend(ping.to_be_bytes());b.push(h.loss.round()as u8);c.send_datagram(b.into())?;
+        if !compact && (ping<=3 || ping%60==0){emit(c,r,b"\x0bLL15".to_vec())?;}
+        let combine=compact && ping%2==0 && r.board.lock().unwrap().warming(id,i);
+        let mut b=vec![if combine{13}else{0}];b.extend(ping.to_be_bytes());b.push(h.loss.round()as u8);
+        if combine {
+            warm_round=warm_round.wrapping_add(1);
+            let full=warm_round%10==1 || h.loss>=1. || h.jitter>=12. || remote_loss>=1.;
+            b.resize(if full{1000}else{64},0);
+        }
+        emit(c,r,b)?;
         }
         }
     }
     Ok(())
 }
 async fn accept_guest(ep: Endpoint, c: Connection, r: Router, i: usize, k: [u8; 32]) -> Res<()> {
-    let j: Join = serde_json::from_slice(&timeout(Duration::from_secs(8), read(&c)).await??)?;
+    let j: Join = serde_json::from_slice(&timeout(Duration::from_secs(8), read(&c,&r)).await??)?;
     if j.key != proof(&k)
         || j.nick.trim().chars().count() < 3
         || j.nick.chars().count() > 24
@@ -850,7 +929,7 @@ async fn accept_guest(ep: Endpoint, c: Connection, r: Router, i: usize, k: [u8; 
             epoch: b.epoch,
         }
     };
-    send(&c, &serde_json::to_vec(&reply)?).await?;
+    send(&c, &serde_json::to_vec(&reply)?,&r).await?;
     channel(ep, c, r, reply.slot, i, j.nick).await
 }
 async fn guest_lane(ep: Endpoint, a: EndpointAddr, r: Router, i: usize, join: Arc<Join>) {
@@ -863,9 +942,9 @@ async fn guest_lane(ep: Endpoint, a: EndpointAddr, r: Router, i: usize, join: Ar
                 request["preferred"] = my.into();
             }
             let hello = async {
-                send(&c, &serde_json::to_vec(&request)?).await?;
+                send(&c, &serde_json::to_vec(&request)?,&r).await?;
                 Ok::<Welcome, Box<dyn std::error::Error + Send + Sync>>(serde_json::from_slice(
-                    &read(&c).await?,
+                    &read(&c,&r).await?,
                 )?)
             };
             if let Ok(Ok(w)) = timeout(Duration::from_secs(8), hello).await {
@@ -908,7 +987,7 @@ async fn mesh_accept(ep: Endpoint, c: Connection, r: Router, i: usize) -> Res<()
             .ok_or("Нет в списке")?;
         (id, m.0.clone())
     };
-    send(&c, b"mesh").await?;
+    send(&c, b"mesh",&r).await?;
     channel(ep, c, r, id, i, nick).await
 }
 async fn mesh_loop(index: usize, ep: Endpoint, base: EndpointAddr, r: Router) {
@@ -948,7 +1027,7 @@ async fn mesh_loop(index: usize, ep: Endpoint, base: EndpointAddr, r: Router) {
                             timeout(Duration::from_secs(9), ep.connect(addr, ALPN)).await
                         {
                             if let Ok(Ok(greeting)) =
-                                timeout(Duration::from_secs(4), read(&c)).await
+                                timeout(Duration::from_secs(4), read(&c,&rc)).await
                             {
                                 if greeting == b"mesh" {
                                     let _ = channel(ep, c, rc, id, i, n).await;

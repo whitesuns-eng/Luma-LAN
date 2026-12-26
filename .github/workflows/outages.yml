@@ -1,9 +1,9 @@
-name: Compare 1.3 and 1.4 five-second outages
+name: Compare 1.4 and 1.5 outages and traffic
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/outages.yml', '.github/bench/outages.rs']
+    paths: ['.github/workflows/outages.yml', '.github/bench/**']
 permissions:
   contents: read
 jobs:
@@ -13,14 +13,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['1.3.0','1.4.0']
+        version: ['1.4.0','1.5.0']
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ matrix.version == '1.3.0' && '2ef3be1226fe0c80c6be5e23b2845974bd0e4180' || github.sha }}
+          ref: ${{ matrix.version == '1.4.0' && 'fd2f201dd09172650bf9c792bdad197842d67c43' || github.sha }}
           path: candidate
           persist-credentials: false
       - name: Compare routing using virtual time
@@ -33,12 +33,21 @@ jobs:
           $source=Get-Content -Raw $path
           if (!$source.Contains('use std::time::Instant;')) { throw 'Clock import missing' }
           Set-Content $path ($source.Replace('use std::time::Instant;', 'use tokio::time::Instant;'))
-          if ('${{ matrix.version }}' -eq '1.3.0') {
-            Add-Content $path "`nfn pulse_ms(_h: &Health,_age:u64,_hot:bool)->u64{40}"
+          if ('${{ matrix.version }}' -eq '1.4.0') {
+            $lines=Get-Content $path
+            foreach ($change in (Get-Content -Raw ../.github/bench/meter.json | ConvertFrom-Json)) {
+              $idx=[int]$change[0]
+              if ($lines[$idx] -cne $change[1]) {throw "Unexpected baseline line $idx"}
+              $lines[$idx]=$change[2]
+            }
+            Set-Content $path $lines
           }
+          Add-Content $path ("`n" + (Get-Content -Raw ../.github/bench/traffic.rs))
           Add-Content src/guard.rs ("`n" + (Get-Content -Raw ../.github/bench/outages.rs))
           Add-Content Cargo.toml '
           [dev-dependencies]
           tokio={version="1",features=["test-util"]}'
           cargo test --locked repeated_five_second_loss -- --nocapture | Tee-Object bench.log
           if ($LASTEXITCODE -or !(Select-String -Quiet -Path bench.log -Pattern '1 passed')) { throw 'Comparison failed' }
+          cargo test --locked traffic_loopback -- --nocapture | Tee-Object traffic.log
+          if ($LASTEXITCODE -or !(Select-String -Quiet -Path traffic.log -Pattern '1 passed')) { throw 'Traffic comparison failed' }
