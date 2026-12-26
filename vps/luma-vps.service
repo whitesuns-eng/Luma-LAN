@@ -1,0 +1,21 @@
+[Unit]
+Description=Luma LAN private relay and optional directory
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=luma-vps
+WorkingDirectory=/var/lib/luma-vps
+EnvironmentFile=-/etc/luma-vps.env
+ExecStart=/usr/local/bin/luma-vps
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
