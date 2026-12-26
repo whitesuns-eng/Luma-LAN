@@ -2,13 +2,17 @@
 
 **Play LAN games with friends across the internet.** Luma LAN is a Windows app written in Rust. Create a private room, share its name and password, and connect to a friend's virtual IPv4 address from your game.
 
-[Download 1.5.0 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.0/LumaLAN-1.5.0-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.5.0) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
+[Download 1.5.1 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.1/LumaLAN-1.5.1-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.5.1) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
 
-**1.5.0 · Windows x64 · Russian interface · English guide**
+**1.5.1 · Windows x64 · Russian interface · English guide**
+
+## What’s new in 1.5.1
+
+The updater checks [version.json](https://whitesuns-eng.github.io/Luma-LAN/version.json) first. If that fails, it tries the GitHub Releases API. It displays download progress, HTTP errors and a countdown to the next automatic check. A rate-limited API response schedules a retry using GitHub’s reset time or Retry-After header. Downloads still require a matching SHA-256 digest and Ed25519 signature. If an older client cannot reach the API, quit from the tray and install the full ZIP once.
 
 ## What’s new in 1.5.0
 
-Everyone in the same room needs 1.5. Existing room profiles are retained. The hub protocol changed and earlier devices must upgrade together. Regenerate VPS endpoint lists.
+Everyone in the same room needs a 1.5 build. Existing room profiles are retained. The hub protocol changed and earlier devices must upgrade together. Regenerate VPS endpoint lists.
 
 Open Advanced → Управление сетью и безопасность. The owner can approve devices, delegate moderation, transfer ownership, isolate ordinary members and limit inbound TCP/UDP ports. Compare full fingerprints over a trusted channel. A kick lasts 60 seconds. A ban follows a saved device identity. Enable approval to prevent entry from newly generated identities. The coordinator is trusted. For persistent enforcement use a pinned directory. Peers cannot merge conflicting policy after a partition.
 
@@ -47,7 +51,7 @@ Choose **Выход** from the tray to install a pending update. Closing the win
 
 ## Start a session
 
-1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.0/LumaLAN-1.5.0-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `LumaLAN.exe`. Approve the Windows administrator prompt to create a virtual adapter.
+1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.1/LumaLAN-1.5.1-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `LumaLAN.exe`. Approve the Windows administrator prompt to create a virtual adapter.
 2. One player selects **+ → Создать сеть** (Create network). Choose a nickname and room name of at least three characters each. Use a long, unique password and share it privately.
 3. Friends select **+ → Войти в сеть** (Join network) and enter the same room name and password. Keep the game server running even if the room coordinator changes.
 4. Start the game server on its virtual IP. Click the host's address in Luma LAN to copy it. Use the game's direct connect option with that IP and the game port.
@@ -80,7 +84,7 @@ Install Rust stable with the MSVC toolchain, Visual Studio C++ Build Tools and t
 Maintainers can run this from any authenticated GitHub CLI session with write access, including a cloud shell. GitHub Actions runs the tests, builds the executable on Windows, checks the Wintun DLL against its SHA-256 digest and publishes the ZIP with a checksum file.
 
 ```sh
-gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.5.0
+gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.5.1
 ```
 
 The version must match Cargo.toml. Use a fresh release number for each publication. Existing release tags are not replaced. [Watch the build](https://github.com/whitesuns-eng/Luma-LAN/actions/workflows/release.yml).

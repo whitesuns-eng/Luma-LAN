@@ -1,19 +1,22 @@
 name: Windows release
 on:
+  push:
+    branches: [main]
+    paths: ['Cargo.toml']
   workflow_dispatch:
     inputs:
       version:
         description: Release number matching Cargo.toml
         required: true
-        default: '1.5.0'
+        default: '1.5.1'
         type: string
 permissions:
   contents: read
 jobs:
   windows:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.before == 'a3b12d77cb69e09eeea05aaed3ade17c7cd3fce1' && github.event.head_commit.message == 'Test and release Luma LAN 1.5.1'))
     env:
-      VERSION: ${{ inputs.version }}
+      VERSION: ${{ inputs.version || '1.5.1' }}
       LUMA_SIGNING_PUBLIC_KEY: ${{ vars.LUMA_SIGNING_PUBLIC_KEY }}
     runs-on: windows-latest
     timeout-minutes: 35
@@ -67,6 +70,10 @@ jobs:
       - name: Offline tests
         if: always() && hashFiles('scan/LumaLAN.exe') != ''
         run: cargo test --frozen --release
+      - name: Check signed Pages download with simulated API 403
+        run: |
+          cargo test --frozen --release updater::tests::pages_with_exhausted_api -- --ignored --exact --nocapture | Tee-Object pages-test.log
+          if ($LASTEXITCODE -or !(Select-String -Quiet -Path pages-test.log -Pattern '1 passed')) { throw 'Pages update test failed' }
       - name: Exercise upgrade of a running disposable Windows image
         run: |
           $bin = cargo test --frozen --release --no-run --message-format=json | ForEach-Object { ($_ | ConvertFrom-Json).executable } | Where-Object { $_ }
@@ -96,7 +103,7 @@ jobs:
       contents: write
       actions: read
     env:
-      VERSION: ${{ inputs.version || '1.5.0' }}
+      VERSION: ${{ inputs.version || '1.5.1' }}
     steps:
       - name: Fetch the tested package
         env:
@@ -140,6 +147,8 @@ jobs:
           cat >> notes.md <<'END'
 
           For a first install or an upgrade from 1.1, quit Luma from the tray, extract the full ZIP and launch LumaLAN.exe. Keep wintun.dll beside it. The standalone EXE is for the built-in updater.
+
+          **New in 1.5.1** — The updater reads version.json from GitHub Pages first and uses the Releases API as a fallback. It shows download progress, HTTP errors and the next automatic check. Rate-limited API calls wait for the reset. Older clients already blocked by the API limit can install this ZIP once.
 
           **Room administration** — Upgrade all members and any private VPS together. Review membership requests, assign admins and set inbound port rules under Advanced. Invitations omit passwords.
 

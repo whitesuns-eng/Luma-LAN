@@ -56,14 +56,44 @@ fn trusted(url:&reqwest::Url)->bool{
     url.scheme()=="https" && url.port_or_known_default()==Some(443) &&
     matches!(url.host_str(),Some("github.com"|"release-assets.githubusercontent.com"|"objects.githubusercontent.com"))
 }
-async fn fetch(client:&reqwest::Client,url:&str,limit:usize)->ResultT<Vec<u8>>{
-    let mut r=client.get(url).send().await.map_err(|_|"Нет соединения с GitHub")?;
-    if r.status()!=reqwest::StatusCode::OK {return Err("GitHub временно недоступен")}
-    if r.content_length().is_some_and(|n|n>limit as u64){return Err("Слишком большой ответ")}
+const PAGES:&str="https://whitesuns-eng.github.io/Luma-LAN/version.json";
+type Progress=std::sync::Arc<std::sync::atomic::AtomicU8>;
+use std::sync::atomic::Ordering as ProgressOrder;
+#[derive(Debug)]
+struct Failure { message:String, retry:u64 }
+impl From<&str> for Failure {
+    fn from(s:&str)->Self{Self{message:s.into(),retry:1800}}
+}
+fn http_error(stage:&str,status:u16,h:&reqwest::header::HeaderMap,now:u64)->Failure{
+    let number=|k:&str| h.get(k)?.to_str().ok()?.parse::<u64>().ok();
+    let after=number("retry-after");
+    let reset=number("x-ratelimit-reset");
+    if status==429 || (status==403 && (number("x-ratelimit-remaining")==Some(0)||after.is_some())) {
+        let delay=reset.map(|t|t.saturating_sub(now)).unwrap_or(0)
+            .max(after.unwrap_or(0));
+        return Failure{message:format!("{stage}: HTTP {status}, исчерпан лимит запросов"),
+            retry:if delay==0 {120} else {delay.saturating_add(5).clamp(10,86400)}};
+    }
+    let reason=match status {403=>"доступ запрещён",404=>"файл не найден",500..=599=>"ошибка сервера",
+        300..=399=>"перенаправление отклонено",_=>"ошибка запроса"};
+    Failure{message:format!("{stage}: HTTP {status}, {reason}"),retry:if status>=500 {120}else{1800}}
+}
+async fn fetch(client:&reqwest::Client,url:&str,limit:usize,stage:&str,progress:Option<&Progress>)->Result<Vec<u8>,Failure>{
+    let mut request=client.get(url);
+    if progress.is_none(){request=request.timeout(Duration::from_secs(15));}
+    let mut r=request.send().await.map_err(|e|Failure{
+        message:format!("{stage}: {}",if e.is_timeout(){"истекло время ожидания"}else{"не удалось подключиться"}),retry:120})?;
+    if r.status()!=reqwest::StatusCode::OK {
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        return Err(http_error(stage,r.status().as_u16(),r.headers(),now));
+    }
+    if r.content_length().is_some_and(|n|n>limit as u64){return Err("Слишком большой ответ".into())}
     let mut bytes=Vec::new();
-    while let Some(c)=r.chunk().await.map_err(|_|"Загрузка прервана")?{
-        if c.len()>limit-bytes.len(){return Err("Превышен размер файла")}
+    if let Some(p)=progress{p.store(1,ProgressOrder::Relaxed);}
+    while let Some(c)=r.chunk().await.map_err(|_|Failure{message:format!("{stage}: загрузка прервана"),retry:120})?{
+        if c.len()>limit-bytes.len(){return Err("Превышен размер файла".into())}
         bytes.extend_from_slice(&c);
+        if let Some(p)=progress{p.store(1+(bytes.len()*100/limit) as u8,ProgressOrder::Relaxed);}
     }
     Ok(bytes)
 }
@@ -82,18 +112,33 @@ fn verify_update(pubhex:&str,version:&str,data:&[u8],sig:&[u8])->ResultT<()>{
     ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519,key)
         .verify(message.as_bytes(),sig).map_err(|_|"Подпись обновления недействительна")
 }
-async fn check(current:&str)->ResultT<Option<Package>>{
+async fn source(client:&reqwest::Client,url:&str,stage:&str,current:&str)->Result<Option<(String,Asset)>,Failure>{
+    let bytes=fetch(client,url,1024*1024,stage,None).await?;
+    let release:Release=serde_json::from_slice(&bytes).map_err(|_|Failure{message:format!("{stage}: неверный JSON"),retry:1800})?;
+    if release.draft || release.prerelease{return Err("Ожидался стабильный релиз".into())}
+    Ok(select(release,current)?)
+}
+async fn lookup(client:&reqwest::Client,pages:&str,api:&str,current:&str)->Result<Option<(String,Asset)>,Failure>{
+    match source(client,pages,"GitHub Pages",current).await {
+        Ok(v)=>Ok(v),
+        Err(first)=>source(client,api,"GitHub API",current).await.map_err(|mut e|{
+            e.message=format!("{}. {}",first.message,e.message);e
+        })
+    }
+}
+async fn check(current:&str,progress:Progress)->Result<Option<Package>,Failure>{
+    check_using(current,progress,API).await
+}
+async fn check_using(current:&str,progress:Progress,api:&str)->Result<Option<Package>,Failure>{
     let client=client()?;
-    let meta=fetch(&client,API,1024*1024).await?;
-    let release=serde_json::from_slice(&meta).map_err(|_|"Неверный ответ GitHub")?;
-    let Some((version,a))=select(release,current)? else{return Ok(None)};
+    let Some((version,a))=lookup(&client,PAGES,api,current).await? else{return Ok(None)};
     let digest=a.digest.ok_or("Нет SHA-256")?;
-    let data=fetch(&client,&a.browser_download_url,a.size).await?;
-    if data.len()!=a.size{return Err("Неполная загрузка")}
-    validate(&data,&digest)?;
     let public=option_env!("LUMA_SIGNING_PUBLIC_KEY").unwrap_or("");
-    if public.is_empty(){return Err("Для этой сборки нет ключа издателя. Автоустановка отключена")}
-    let signature=fetch(&client,&format!("{}.sig",a.browser_download_url),64).await?;
+    if public.is_empty(){return Err("Для этой сборки нет ключа издателя. Автоустановка отключена".into())}
+    let signature=fetch(&client,&format!("{}.sig",a.browser_download_url),64,"Подпись",None).await?;
+    let data=fetch(&client,&a.browser_download_url,a.size,"Обновление",Some(&progress)).await?;
+    if data.len()!=a.size{return Err("Неполная загрузка".into())}
+    validate(&data,&digest)?;
     verify_update(public,&version,&data,&signature)?;
     Ok(Some(Package{version,data,digest}))
 }
@@ -137,7 +182,8 @@ fn install(exe:&Path,p:&Package)->ResultT<PathBuf>{
 #[derive(Default)]
 pub struct Updater{
     next:Option<Instant>,
-    rx:Option<mpsc::Receiver<ResultT<Option<Package>>>>,
+    progress:Progress,
+    rx:Option<mpsc::Receiver<Result<Option<Package>,Failure>>>,
     ready:Option<Package>,
     note:String,
 }
@@ -147,10 +193,12 @@ impl Updater{
         let (tx,rx)=mpsc::channel();
         self.rx=Some(rx);
         self.next=Some(Instant::now()+Duration::from_secs(6*3600));
-        self.note="Проверяю GitHub Releases…".into();
+        self.progress=Progress::default();
+        let progress=self.progress.clone();
+        self.note="Проверяю обновления…".into();
         std::thread::spawn(move||{
             let result=tokio::runtime::Builder::new_current_thread().enable_all().build()
-                .map_err(|_|"Ошибка запуска проверки").and_then(|rt|rt.block_on(check(VERSION)));
+                .map_err(|_|Failure::from("Ошибка запуска проверки")).and_then(|rt|rt.block_on(check(VERSION,progress)));
             let _=tx.send(result);
         });
     }
@@ -159,7 +207,7 @@ impl Updater{
         let res=match rx.try_recv(){
             Ok(v)=>v,
             Err(mpsc::TryRecvError::Empty)=>return,
-            Err(_)=>Err("Проверка прервана"),
+            Err(_)=>Err("Проверка прервана".into()),
         };
         self.rx=None;
         match res{
@@ -168,7 +216,7 @@ impl Updater{
                 self.ready=Some(p);
             }
             Ok(None)=>self.note="Установлена актуальная версия".into(),
-            Err(e)=>{self.note=e.into();self.next=Some(Instant::now()+Duration::from_secs(1800));}
+            Err(e)=>{self.note=e.message;self.next=Some(Instant::now()+Duration::from_secs(e.retry));}
         }
     }
     pub fn tick(&mut self,disabled:bool){
@@ -190,7 +238,20 @@ impl Updater{
                 self.next=Some(Instant::now()+Duration::from_secs(365*86400));
             }
         }else if ui.add_enabled(self.rx.is_none(),egui::Button::new("Проверить и скачать")).clicked(){self.start();}
-        if !self.note.is_empty(){ui.label(&self.note);}
+        let n=self.progress.load(ProgressOrder::Relaxed);
+        if self.rx.is_some() && n>0 {
+            ui.add(egui::ProgressBar::new((n-1) as f32/100.0).text(format!("Загрузка {}%",n-1)));
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }else if !self.note.is_empty(){
+            ui.label(&self.note);
+            if !*disabled && self.rx.is_none() && self.ready.is_none() && self.note!="Установка отложена" {
+                if let Some(t)=self.next{
+                    let seconds=t.saturating_duration_since(Instant::now()).as_secs();
+                    ui.small(format!("Следующая проверка через {} мин {:02} сек",seconds/60,seconds%60));
+                    ui.ctx().request_repaint_after(Duration::from_secs(1));
+                }
+            }
+        }
         changed
     }
     pub fn finish(&mut self){
@@ -208,6 +269,47 @@ impl Updater{
 #[cfg(test)]
 mod tests{
     use super::*;
+    fn mock(reply:String)->String{
+        use std::io::Read;
+        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url=format!("http://{}/",listener.local_addr().unwrap());
+        std::thread::spawn(move||{
+            let (mut stream,_)=listener.accept().unwrap();
+            let mut buf=[0;4096];let _=stream.read(&mut buf).unwrap();
+            stream.write_all(reply.as_bytes()).unwrap();
+        });
+        url
+    }
+    fn limited()->String{
+        mock("HTTP/1.1 403 Forbidden\r\nX-RateLimit-Remaining: 0\r\nRetry-After: 65\r\nContent-Length: 0\r\n\r\n".into())
+    }
+    #[tokio::test]
+    async fn fallback_and_rate_limit(){
+        let c=reqwest::Client::builder().no_proxy().build().unwrap();
+        let bad=||mock("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n".into());
+        let err=lookup(&c,&bad(),&limited(),"1.5.0").await.err().unwrap();
+        assert_eq!(err.retry,70);
+        assert!(err.message.contains("503") && err.message.contains("403"));
+        let mut h=reqwest::header::HeaderMap::new();
+        h.insert("x-ratelimit-remaining","0".parse().unwrap());
+        h.insert("x-ratelimit-reset","1798327719".parse().unwrap());
+        assert_eq!(http_error("API",403,&h,1798326248).retry,1476);
+        let body=r#"{"draft":false,"prerelease":false,"tag_name":"v1.5.0","assets":[]}"#;
+        let api=mock(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",body.len()));
+        assert!(lookup(&c,&bad(),&api,"1.5.0").await.unwrap().is_none());
+    }
+    #[tokio::test]
+    #[ignore]
+    async fn pages_with_exhausted_api(){
+        let api=limited();
+        let c=reqwest::Client::builder().no_proxy().build().unwrap();
+        let err=source(&c,&api,"API","1.2.2").await.err().unwrap();
+        assert!(err.message.contains("403"));
+        let progress=Progress::default();
+        let p=check_using("1.2.2",progress.clone(),&api).await.unwrap().unwrap();
+        assert_eq!(progress.load(ProgressOrder::Relaxed),101);
+        println!("HTTP 403 simulated. Pages download verified: {} bytes, version {}, Ed25519 OK, {}",p.data.len(),p.version,p.digest);
+    }
     fn release()->Release{
         Release{draft:false,prerelease:false,tag_name:"v1.10.0".into(),assets:vec![Asset{
             name:"LumaLAN-1.10.0-windows-x64.exe".into(),state:"uploaded".into(),size:1200,
@@ -281,7 +383,7 @@ mod tests{
     #[tokio::test]
     #[ignore]
     async fn live_release_download(){
-        let p=check("1.2.1").await.unwrap().unwrap();
+        let p=check("1.2.1",Progress::default()).await.unwrap().unwrap();
         assert_eq!(p.version,VERSION);
         println!("{} {}",p.version,p.digest);
     }
