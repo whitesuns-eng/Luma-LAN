@@ -1,6 +1,12 @@
 # Luma LAN
 
-## 1.5.0 preview
+**Play LAN games with friends across the internet.** Luma LAN is a Windows app written in Rust. Create a private room, share its name and password, and connect to a friend's virtual IPv4 address from your game.
+
+[Download 1.5.0 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.0/LumaLAN-1.5.0-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.5.0) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
+
+**1.5.0 · Windows x64 · Russian interface · English guide**
+
+## What’s new in 1.5.0
 
 Everyone in the same room needs 1.5. Existing room profiles are retained. The hub protocol changed and earlier devices must upgrade together. Regenerate VPS endpoint lists.
 
@@ -8,10 +14,10 @@ Open Advanced → Управление сетью и безопасность. T
 
 Favorite rooms sort first. Aliases, event history and settings stay in the Windows DPAPI profile. Copy a room link or scan a QR code and paste the link in the join form. Share the password separately. Changing it in Edit switches to a new room key, so all peers must update the password. Old participants may continue using the old network.
 
-Updates require a detached Ed25519 signature as well as a matching GitHub SHA-256 digest. Without a trusted release key this preview refuses new installations through the updater.
+Updates require a detached Ed25519 signature as well as a matching GitHub SHA-256 digest. If you used a 1.5.0 preview, install the full stable ZIP manually to get the release verification key.
 
 
-Peer hubs are automatic. The old mesh setting is ignored. Upgrade all participants before connecting. The stable 1.2.2 room protocol is separate.
+Peer hubs are automatic. The old mesh setting is ignored. Upgrade all participants before connecting. Rooms using 1.2.2 are incompatible.
 
 For a private relay, go to Settings → Advanced → Свой ретранслятор / VPS. Choose a room, enter up to four HTTPS Iroh relay origins in the same order on each PC, save and reconnect. Empty fields use the standard servers. An optional pinned directory ID moves membership to a Linux VPS. See the [server guide](vps/README.md).
 
@@ -23,17 +29,11 @@ Members connect directly to each other using four Iroh endpoints each. One parti
 - A change in the default IPv4 source triggers a route refresh. The virtual adapter stays up.
 
 
-**Play LAN games with friends across the internet.** Luma LAN is a Windows app written in Rust. Create a private room, share its name and password, and connect to a friend's virtual IPv4 address from your game.
-
-[Download 1.2.2 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.2.2/LumaLAN-1.2.2-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.2.2) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
-
-**1.2.2 · Windows x64 · Russian interface · English guide**
-
-## Automatic updates in 1.2
+## Automatic updates
 
 Install the full Windows ZIP once if you are upgrading from 1.1. Starting with 1.2, Luma checks the latest stable GitHub Release at startup and every six hours. The GitHub request includes your app version, not your room or credentials. Disable automatic checks in Settings or use **Проверить и скачать** to check manually.
 
-Updates download in memory over HTTPS. Luma checks the GitHub asset URL, version, size, Windows executable format and SHA-256 digest. The digest comes from GitHub, not an independent code-signing certificate. This requires trusting this repository and its maintainers. Only the EXE changes. Releases requiring a new Wintun DLL need a full installation.
+Updates download in memory over HTTPS. Luma checks the GitHub asset URL, version, size, Windows executable format and SHA-256 digest. From 1.5.0 onward the client also checks the signature with its embedded public key. This requires trusting this repository and its maintainers. Only the EXE changes. Releases requiring a new Wintun DLL need a full installation.
 
 Choose **Выход** from the tray to install a pending update. Closing the window only hides it. Start Luma again to use the new version. The previous executable is kept as a versioned .bak file beside the app. For recovery, quit Luma and restore that backup to the original EXE name. Saved rooms and overlay settings are separate.
 
@@ -47,9 +47,9 @@ Choose **Выход** from the tray to install a pending update. Closing the win
 
 ## Start a session
 
-1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.2.2/LumaLAN-1.2.2-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `LumaLAN.exe`. Approve the Windows administrator prompt to create a virtual adapter.
+1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.0/LumaLAN-1.5.0-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `LumaLAN.exe`. Approve the Windows administrator prompt to create a virtual adapter.
 2. One player selects **+ → Создать сеть** (Create network). Choose a nickname and room name of at least three characters each. Use a long, unique password and share it privately.
-3. Friends select **+ → Войти в сеть** (Join network) and enter the same room name and password. Keep the room host online.
+3. Friends select **+ → Войти в сеть** (Join network) and enter the same room name and password. Keep the game server running even if the room coordinator changes.
 4. Start the game server on its virtual IP. Click the host's address in Luma LAN to copy it. Use the game's direct connect option with that IP and the game port.
 
 Closing the window keeps the network running in the system tray. Choose **Выход** to quit. The last room reconnects on launch. The optional overlay starts off every time.
@@ -58,7 +58,7 @@ Closing the window keeps the network running in the system tray. Choose **Вых
 
 | Feature | What it does |
 | --- | --- |
-| Mesh connections | Guests can exchange traffic directly when a path is available. The host can forward traffic when needed. |
+| Mesh connections | Guests can exchange traffic directly when a path is available. Room coordination can move between members. |
 | Smart routing | Compares latency, jitter and loss. A cooldown discourages rapid switching between similar paths. |
 | Interleaved FEC | Spreads consecutive fragments across five groups. A parity packet can recover one missing fragment per group. |
 | Temporary duplication | Sends extra copies over a second path during trouble and discards duplicates at the receiver. This costs bandwidth. |
@@ -67,7 +67,7 @@ Closing the window keeps the network running in the system tray. Choose **Вых
 
 ## Before you play
 
-Only join rooms with people you trust. Room members can reach services listening on your virtual interface. The host can see forwarded traffic unless the application encrypts it. Public iroh relays may see connection metadata. Saved profiles use Windows DPAPI.
+Only join rooms with people you trust. Room members can reach services listening on your virtual interface. Use a trusted coordinator. Public iroh relays may see connection metadata. Saved profiles use Windows DPAPI.
 
 Luma LAN carries IPv4 traffic through Wintun. Automatic game discovery varies by game. Allow the game through your firewall if necessary. A long outage can still end a game session. Use the same build on all PCs.
 
@@ -80,7 +80,7 @@ Install Rust stable with the MSVC toolchain, Visual Studio C++ Build Tools and t
 Maintainers can run this from any authenticated GitHub CLI session with write access, including a cloud shell. GitHub Actions runs the tests, builds the executable on Windows, checks the Wintun DLL against its SHA-256 digest and publishes the ZIP with a checksum file.
 
 ```sh
-gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.2.2
+gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.5.0
 ```
 
 The version must match Cargo.toml. Use a fresh release number for each publication. Existing release tags are not replaced. [Watch the build](https://github.com/whitesuns-eng/Luma-LAN/actions/workflows/release.yml).
@@ -91,7 +91,7 @@ Roster updates run separately from game traffic. A healthy standby can take pack
 
 ## What changed in 1.2.2
 
-This stable release includes the 1.5 preview features. If you installed a 1.3, 1.4 or 1.5 preview, exit from the tray and install the full ZIP manually. The updater skips lower version numbers.
+The following notes describe the earlier 1.2.2 release.
 
 ### Standby routes and recovery
 
