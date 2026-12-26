@@ -43,7 +43,7 @@ impl Board{
         for (&(who,i),p) in &self.lanes {
             if who!=id || i==exclude || !p.h.ready || Self::stale(p) || p.tx.is_closed() || p.tx.capacity()<64 {continue}
             let verified=self.guard.warm.get(&(id,i)).is_some_and(|t|t.elapsed()<Duration::from_secs(3));
-            let penalty=if kind=="P2P" && p.h.kind=="P2P" {80} else {0};
+            let penalty=if matches!(kind,"P2P"|"RELAY") && kind==p.h.kind {120} else {0};
             let rank=(p.h.score(0).saturating_add(penalty+if verified{0}else{200}),i);
             if candidates[0].is_none_or(|v|rank<v) {candidates[1]=candidates[0];candidates[0]=Some(rank);}
             else if candidates[1].is_none_or(|v|rank<v){candidates[1]=Some(rank);}
@@ -62,7 +62,14 @@ impl Board{
     }
     pub(super) fn watch(&mut self,id:u8,opts:&Options,sample:bool,s:&mut Status){
         let old=self.selected.get(&id).copied();
-        let [backup,second]=self.backups(id,old.unwrap_or(usize::MAX));
+        let [backup,mut second]=self.backups(id,old.unwrap_or(usize::MAX));
+        // Keep a different transport hot even when two faster lanes share a path.
+        if let Some(i)=backup {
+            let first=self.lanes[&(id,i)].h.kind;
+            if let Some(((_,j),_))=self.lanes.iter().filter(|((who,j),p)|*who==id&&Some(*j)!=old&&p.h.ready&&!Self::stale(p)&&!p.tx.is_closed()&&p.tx.capacity()>=64&&matches!((first,p.h.kind),("P2P","RELAY")|("RELAY","P2P"))).min_by_key(|(_,p)|p.h.score(0)){
+                second=Some(*j);
+            }
+        }
         if let Some(j)=second {self.guard.second.insert(id,j);}else{self.guard.second.remove(&id);}
         let mut bad_count=0;
         let mut good_count=0;
@@ -125,7 +132,7 @@ impl Board{
         let current=self.selected.get(&id).copied();
         if let Some(&i)=self.guard.pins.get(&id){
             if self.lanes.get(&(id,i)).is_some_and(|p|p.h.ready&&!Self::stale(p)) &&
-                (current==Some(i)||current.is_none()||self.guard.healthy.get(&(id,i)).is_some_and(|t|t.elapsed()>=Duration::from_secs(2))){
+                (current==Some(i)||current.is_none()||self.guard.healthy.get(&(id,i)).is_some_and(|t|t.elapsed()>=Duration::from_millis(300))){
                 return Some(i);
             }
         }
@@ -133,6 +140,17 @@ impl Board{
             if self.lanes.get(&(id,i)).is_none_or(|p|!p.h.ready||Self::stale(p)){
                 if let Some(&j)=self.guard.spare.get(&id){return Some(j);}
             }else if self.guard.pins.contains_key(&id){return current;}
+        }
+        if smart && !self.guard.pins.contains_key(&id) {
+            if let (Some(i),Some(&j))=(current,self.guard.spare.get(&id)){
+                let p=self.lanes.get(&(id,i))?;
+                let alt=&self.lanes[&(id,j)];
+                let unstable=p.h.jitter>=20. || p.h.loss>=4.;
+                if unstable && alt.h.score(0).saturating_add(25)<p.h.score(0)
+                    && self.guard.healthy.get(&(id,j)).is_some_and(|t|t.elapsed()>=Duration::from_millis(100)){
+                    return Some(j);
+                }
+            }
         }
         self.pick(id,smart)
     }
@@ -244,5 +262,36 @@ fn watchdog_and_incident_phases(){
     b.watch(1,&Options::default(),false,&mut s);
     assert!(b.guard.incidents.is_empty());
     assert!(b.guard.records.iter().any(|r|r.1.contains("incident_end")));
+}
+#[test]
+fn pulse_budget_and_recent_udp(){
+    let mut b=Board::default();let (mut p,mut q)=path(30);
+    assert_eq!(pulse_ms(&p.h,5,true),20);
+    assert_eq!(pulse_ms(&p.h,35,true),10);
+    assert_eq!(pulse_ms(&p.h,35,false),40);
+    p.ack=Instant::now()-Duration::from_secs(5);
+    b.lanes.insert((1,0),p);b.selected.insert(1,0);
+    assert!(b.silent(1));assert_eq!(b.pick(1,true),Some(0));
+    let mut d=vec![0;32];d[0]=0x45;d[9]=6;
+    b.hold_recent(1,&d);assert!(b.pending.is_empty());
+    d[9]=17;
+    for i in 1..=8 {d[31]=i;b.hold_recent(1,&d);}
+    assert_eq!(b.pending[&1].len(),4);
+    b.pending.get_mut(&1).unwrap()[0].0=Instant::now()-Duration::from_millis(55);
+    b.lanes.get_mut(&(1,0)).unwrap().ack=Instant::now();
+    b.resume_recent(1,false);
+    assert_eq!(q.len(),3);
+    assert_eq!(q.try_recv().unwrap().last(),Some(&6));
+}
+#[test]
+fn predictive_switch_avoids_jitter_before_timeout(){
+    let mut b=Board::default();let (mut a,_a)=path(30);let(c,_c)=path(55);
+    a.h.jitter=25.;
+    b.lanes.insert((1,0),a);b.lanes.insert((1,1),c);b.selected.insert(1,0);
+    b.changed.insert(1,Instant::now());
+    b.watch(1,&Options::default(),false,&mut Status::default());
+    b.guard.healthy.insert((1,1),Instant::now()-Duration::from_millis(150));
+    assert_eq!(b.guarded(1,true),Some(1));
+    b.guard.pins.insert(1,0);assert_eq!(b.guarded(1,true),Some(0));
 }
 }

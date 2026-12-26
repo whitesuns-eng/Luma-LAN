@@ -234,7 +234,7 @@ struct Health {
 impl Health {
     fn score(&self, gap: u64) -> u32 {
         (self.rtt as f32
-            + self.jitter * 1.7
+            + self.jitter * 2.4 + (self.jitter-12.).max(0.) * 1.6
             + self.loss * 10.
             + (if self.kind == "P2P" { 0. } else { 12. })) as u32
             + gap.min(5) as u32 * 220
@@ -291,7 +291,7 @@ impl Board {
     }
     fn pick(&self, id: u8, smart: bool) -> Option<usize> {
         let choices = self.lanes.iter().filter(|((n, _), v)| {
-            *n == id && v.h.ready && v.ack.elapsed() < Duration::from_secs(3)
+            *n == id && v.h.ready && v.ack.elapsed() < Duration::from_secs(6)
         });
         let (best, p) = choices.min_by_key(|(k, p)| {
             (
@@ -310,9 +310,9 @@ impl Board {
                     .get(&id)
                     .is_some_and(|t| t.elapsed().as_millis() < 2600);
                 if o.h.ready
-                    && o.ack.elapsed().as_secs() < 3
+                    && o.ack.elapsed().as_secs() < 6
                     && (Self::stale(p)
-                        || (locked && o.ack.elapsed().as_millis() < 280)
+                        || (locked && !Self::stale(o))
                         || (!Self::stale(o)
                             && (!smart
                                 || locked
@@ -415,16 +415,13 @@ impl Router {
             vec![dst]
         };
         for target in targets {
-            if b.selected.contains_key(&target) {
+            if b.selected.contains_key(&target) && !b.silent(target) {
+                b.resume_recent(target,duplicate);
                 if !b.forward(target, d.clone(), duplicate) {
                     self.view.lock().unwrap().congested += 1;
                 }
             } else if target == 1 || b.leases.contains_key(&target) {
-                let q = b.pending.entry(target).or_default();
-                if q.len() >= 32 {
-                    q.pop_front();
-                }
-                q.push_back((Instant::now(), d.clone()));
+                b.hold_recent(target,&d);
             }
         }
     }
@@ -500,14 +497,8 @@ impl Router {
                         } else {
                             event(&mut s, format!(".{id} подключён"));
                         }
-                        if let Some(q) = b.pending.remove(&id) {
-                            for (t, d) in q {
-                                if t.elapsed() < Duration::from_millis(180) {
-                                    b.forward(id, d, opts.duplicate);
-                                }
-                            }
-                        }
                     }
+                    if b.pending.contains_key(&id) && !b.silent(id) {b.resume_recent(id,opts.duplicate);}
                     if new!=old {b.watch(id,&opts,false,&mut s);}
                     let p = &b.lanes[&(id, i)];
                     let h = &p.h;
@@ -694,6 +685,10 @@ async fn channel(
     c.close(0u32.into(), b"retry");
     result
 }
+fn pulse_ms(h:&Health,age:u64,hot:bool)->u64 {
+    if !hot {return 40}
+    if age>=30 || h.jitter>=12. || h.loss>=2. {10} else {20}
+}
 async fn pump(
     ep: &Endpoint,
     c: &Connection,
@@ -720,7 +715,7 @@ async fn pump(
         })))
     } else { None };
     let mut previous_beat=Instant::now();
-    let mut fast = tokio::time::interval(Duration::from_millis(40));
+    let mut fast = tokio::time::interval(Duration::from_millis(20));
     fast.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut warm=tokio::time::interval(Duration::from_secs(1));
     warm.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -751,7 +746,10 @@ async fn pump(
             let standby={let b=r.board.lock().unwrap();b.warming(id,i)};
             if standby {let mut d=vec![0u8;1000];d[0]=9;d[1..5].copy_from_slice(&nonce.to_be_bytes());c.send_datagram(d.into())?;}
         }
-        _=fast.tick()=>{nonce=nonce.wrapping_add(1);let mut data=vec![7];data.extend(nonce.to_be_bytes());c.send_datagram(data.into())?;} frame=rx.recv()=>{
+        _=fast.tick()=>{
+        let hot={let b=r.board.lock().unwrap();b.selected.get(&id)==Some(&i)||b.warming(id,i)};
+        fast.reset_after(Duration::from_millis(pulse_ms(&h,last.elapsed().as_millis() as u64,hot)));
+        nonce=nonce.wrapping_add(1);let mut data=vec![7];data.extend(nonce.to_be_bytes());c.send_datagram(data.into())?;} frame=rx.recv()=>{
         let Some(d)=frame else{break};seq=seq.wrapping_add(1);tx+=d.len()as u64;
         for part in frames(&d,seq){
         let(data,extra)=enc.encode(&part,h.block);c.send_datagram([&[6u8][..],&data].concat().into())?;
@@ -772,9 +770,12 @@ async fn pump(
         if data.len()<5{continue}
         let num=u32::from_be_bytes(data[1..5].try_into()?);
         match data[0]{9 if data.len()==1000=>{let mut b=data[..5].to_vec();b[0]=10;c.send_datagram(b.into())?;} 10 if data.len()==5=>{if num<=nonce&&nonce-num<50{r.board.lock().unwrap().guard.warm.insert((id,i),Instant::now());}} 7 if data.len()==5=>{let mut b=data.to_vec();b[0]=8;c.send_datagram(b.into())?;} 8 if data.len()==5&&num>confirmed&&num<=nonce=>{let missed=confirmed!=0&&num-confirmed>=3;
-        confirmed=num;last=Instant::now();h.ready=true;let burst=r.opts.lock().unwrap().burst;
+        confirmed=num;last=Instant::now();h.ready=true;let (burst,duplicate)={let o=r.opts.lock().unwrap();(o.burst,o.duplicate)};
         let mut b=r.board.lock().unwrap();
-        if missed&&burst&&b.selected.get(&id)==Some(&i){b.guard.burst(id);}if let Some(p)=b.lanes.get_mut(&(id,i)){if p.connection==tag{p.ack=last;p.h.ready=true;}}}
+        if missed&&burst&&b.selected.get(&id)==Some(&i){b.guard.burst(id);}if let Some(p)=b.lanes.get_mut(&(id,i)){if p.connection==tag{
+            p.ack=last;p.h.ready=true;
+            if b.pending.contains_key(&id) && b.selected.contains_key(&id){b.resume_recent(id,duplicate);}
+        }}}
         0 if data.len()==6=>{remote_loss=data[5]as f32;let mut b=data.to_vec();b[0]=1;c.send_datagram(b.into())?;}
         1 if data.len()==6=>{if let Some((_,ok))=probes.iter_mut().find(|(j,_)|*j==num){
         if !*ok{*ok=true;last=Instant::now();h.ready=true;}}
@@ -1012,7 +1013,7 @@ Err(_)=>sleep(Duration::from_secs(4)).await,
     loop {
         r.maintenance();
         r.drain_buffers();
-        sleep(Duration::from_millis(15)).await
+        sleep(Duration::from_millis(10)).await
     }
 }
 pub struct Network {

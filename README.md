@@ -71,3 +71,9 @@ Roster updates run separately from game traffic. A healthy standby can take pack
 Two standby lanes can receive warm-up probes across the existing regional endpoints. Luma favors a different transport when scores are close. Direct connections may share a physical link. With duplication enabled, severe packet loss or jitter can trigger two backup copies. The watchdog closes an unresponsive connection earlier when a healthy alternate exists. During a shared outage it staggers retries.
 
 Black Box automatically records incident phases for isolated stalls, shared outages and recovery. Local adapter and queue drops use peer slot zero. These observations cannot identify the physical cause of an outage. Export from Advanced. The stable download above remains available during testing.
+
+## 1.4.0 preview
+
+Active and hot standby probes run every 20 ms, or 10 ms during instability. Cold lanes stay at 40 ms. Smart routing weighs jitter and can leave an unstable lane before the hard timeout. Warm reserves favor a mix of direct and relay paths when available. They may share the same internet connection.
+
+Luma keeps the route for up to six seconds during a shared interruption. During silence it retains up to four recent unfragmented unicast UDP packets per peer for less than 45 ms. The game controls its own session timeout. Faster checks increase control traffic. No extra mode is required.

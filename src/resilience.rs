@@ -98,22 +98,40 @@ impl Router {
 }
 impl Board {
     fn limit(p: &Path) -> u64 {
-        (125 + p.h.rtt / 2 + (p.h.jitter as u64).min(60)).min(450)
+        (45 + p.h.rtt.saturating_sub(50)/4 + (p.h.jitter as u64).min(50)*2).min(220)
     }
     pub(super) fn stale(p: &Path) -> bool {
         p.ack.elapsed().as_millis() >= Self::limit(p) as u128
     }
+    pub(super) fn silent(&self,id:u8)->bool {
+        !self.lanes.iter().any(|(&(who,_),p)|who==id&&p.h.ready&&!p.tx.is_closed()&&p.ack.elapsed()<Duration::from_millis(250))
+    }
+    // Never replay a long outage. Only retain recent unfragmented unicast UDP.
+    pub(super) fn hold_recent(&mut self,id:u8,d:&[u8]){
+        if d.len()<28 || d[0]!=0x45 || d[9]!=17 || d[19]==255 || d[6]&0x3f!=0 || d[7]!=0 {return}
+        let q=self.pending.entry(id).or_default();
+        q.retain(|(t,_)|t.elapsed()<Duration::from_millis(45));
+        if q.len()>=4 {q.pop_front();}
+        q.push_back((Instant::now(),d.to_vec()));
+    }
+    pub(super) fn resume_recent(&mut self,id:u8,duplicate:bool){
+        if let Some(q)=self.pending.remove(&id){
+            for (t,d) in q {
+                if t.elapsed()<Duration::from_millis(45){self.forward(id,d,duplicate);}
+            }
+        }
+    }
     pub(super) fn forward(&mut self, id: u8, d: Vec<u8>, duplicate: bool) -> bool {
         let current=self.selected.get(&id).copied();
         let primary=current.and_then(|i|self.lanes.get(&(id,i)).map(|p|(i,p)));
-        let chosen=primary.filter(|(_,p)|!Self::stale(p)&&!p.tx.is_closed()&&p.tx.capacity()>=64)
-            .or_else(||self.lanes.iter()
-                .filter(|((who,j),p)|*who==id && Some(*j)!=current && p.h.ready && !Self::stale(p) && !p.tx.is_closed() && p.tx.capacity()>=64)
-                .min_by_key(|(_,p)|p.h.score(0)).map(|((_,i),p)|(*i,p)))
-            .or(primary);
+        let preferred=primary.filter(|(_,p)| p.h.ready&&!Self::stale(p)&&!p.tx.is_closed()&&p.tx.capacity()>=64);
+        let chosen=preferred.or_else(||{
+            let alt=self.backups(id,current.unwrap_or(usize::MAX))[0]?;
+            Some((alt,&self.lanes[&(id,alt)]))
+        }).or(primary);
         let Some((i,path))=chosen else {return false;};
         let age = path.ack.elapsed().as_millis();
-        let deadline=48+(path.h.jitter as u128).min(12);
+        let deadline=30+(path.h.jitter as u128).min(25);
         let risk = age >= deadline || path.h.loss >= 3. || path.h.jitter >= 20.;
         let window = self.protect.entry(id).or_insert(None);
         if risk && window.is_none_or(|t| t.elapsed().as_secs() >= 6) {
