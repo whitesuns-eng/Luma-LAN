@@ -1,8 +1,5 @@
 name: Windows release
 on:
-  push:
-    branches: [main]
-    paths: ['Cargo.toml']
   workflow_dispatch:
     inputs:
       version:
@@ -14,7 +11,7 @@ permissions:
   contents: read
 jobs:
   windows:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.before == 'a3b12d77cb69e09eeea05aaed3ade17c7cd3fce1' && github.event.head_commit.message == 'Test and release Luma LAN 1.5.1'))
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     env:
       VERSION: ${{ inputs.version || '1.5.1' }}
       LUMA_SIGNING_PUBLIC_KEY: ${{ vars.LUMA_SIGNING_PUBLIC_KEY }}

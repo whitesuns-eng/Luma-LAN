@@ -34,9 +34,9 @@
 <article><h3>QoS and multipath</h3><p>Small UDP packets get priority during bursts. Larger transfers can use several healthy paths with similar round-trip times.</p></article>
 <article><h3>Roaming</h3><p>When Windows switches to a different source IPv4 address, Luma refreshes routes while keeping the virtual adapter up.</p></article></div>
 <p class="note"><strong>Hosting the game?</strong> Keep the game server running. Room handover cannot move a game session to another PC.</p></section>
-<section><b class="k">AUTOMATIC UPDATES</b><h2>Updates between sessions</h2>
+<section><b class="k">AUTOMATIC UPDATES</b><h2>Updates between sessions</h2><p class="note"><strong>New in 1.5.1</strong> Track download progress and see when Luma will retry after an API rate limit. If your older client shows “GitHub временно недоступен”, install the full ZIP once to get the new updater.</p>
 <div class="grid"><article><h3>Upgrade together</h3><p>Choose Выход from the tray, extract the full @STABLE@ ZIP and run LumaLAN.exe. Saved rooms stay in your Windows profile. Install the stable ZIP manually if you used a 1.5 preview.</p></article>
-<article><h3>Stay up to date</h3><p>Luma checks GitHub Releases on launch and every six hours. Starting with 1.5.0, Luma verifies both the SHA-256 digest and an Ed25519 signature before staging an update. Turn checks off anytime in Settings.</p></article>
+<article><h3>Stay up to date</h3><p>On launch and every six hours, Luma checks <a href="version.json">version.json</a> on GitHub Pages. If that fails, it tries the GitHub API. Downloads require both a matching SHA-256 digest and an Ed25519 signature.</p></article>
 <article><h3>Keep playing</h3><p>Updates install when you quit from the tray. Closing the window keeps the game connected. Launch Luma again to use the update. A .bak copy of the previous EXE stays in the app folder.</p></article></div>
 <p class="note">The update signature is separate from Windows Authenticode. The EXE has no Authenticode signature. The full ZIP includes the driver. The standalone EXE on GitHub is intended for Luma’s updater. <a href="https://github.com/whitesuns-eng/Luma-LAN/releases/download/v@STABLE@/SHA256SUMS.txt">Check file hashes</a>.</p></section>
 <section><b class="k">NETWORK TOOLS</b><h2>When the connection gets rough</h2><div class="grid">
