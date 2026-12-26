@@ -307,9 +307,9 @@ impl App {
             ui.colored_label(
                 DIM,
                 if self.room.host {
-                    "Передай имя и пароль друзьям. Хост должен оставаться в сети."
+                    "Передай имя и пароль друзьям. В хабе 1.3 создатель может выйти."
                 } else {
-                    "Введи имя и пароль хоста. Ник выбери сам."
+                    "Введи имя сети и пароль. Ник выбери сам."
                 },
             );
             ui.horizontal(|ui| {
@@ -473,6 +473,7 @@ impl App {
                                 cmd = Some((i, 1));
                             }
                             for x in members.iter().filter(|x| matches(x)) {
+                                let coordinator=st.map_or(0,|v|v.coordinator);
                                 let (rect, res) = ui.allocate_exact_size(
                                     egui::vec2(ui.available_width(), 23.),
                                     egui::Sense::click(),
@@ -502,7 +503,9 @@ impl App {
                                 let text = if x.on { INK } else { DIM };
                                 let tag = if x.me {
                                     ""
-                                } else if x.id == 1 {
+                                } else if coordinator!=0 && x.id==coordinator {
+                                    "  ·  координатор"
+                                } else if coordinator==0 && x.id == 1 {
                                     "  ·  хост"
                                 } else {
                                     ""
@@ -539,7 +542,7 @@ impl App {
                                     }
                                     if x.on && !x.me {
                                         self.prefs.index = i;
-                                        self.selected = if r.host { x.id } else { 1 };
+                                        self.selected = if r.host || coordinator!=0 { x.id } else { 1 };
                                         *dirty = true;
                                     }
                                 }
@@ -681,7 +684,7 @@ fn rows(r: &Room, st: Option<&Status>) -> Vec<Member> {
                 add(id, p.name.clone(), Some(p));
             }
             for (id, name) in &s.roster {
-                if *id != 1 && *id != s.my && !s.peers.contains_key(id) {
+                if (s.coordinator!=0 || *id != 1) && *id != s.my && !s.peers.contains_key(id) {
                     add(*id, name.clone(), None);
                 }
             }
@@ -745,7 +748,7 @@ impl eframe::App for App {
             .collect();
         for (&i, s) in &states {
             let room = &mut self.prefs.rooms[i];
-            if s.my > 1 && s.my != room.preferred {
+            if (s.my > 1 || (s.my==1 && s.coordinator!=0)) && s.my != room.preferred {
                 room.preferred = s.my;
                 dirty = true;
             }

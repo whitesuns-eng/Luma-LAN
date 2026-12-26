@@ -1,4 +1,4 @@
-const PART: usize = 1060;
+const PART: usize = 1400;
 #[derive(Default)]
 struct Packet {
     seq: u32,
@@ -13,7 +13,7 @@ impl Inbox {
         }
         let seq = u32::from_be_bytes(d[..4].try_into().ok()?);
         let (n, i) = (d[4] as usize, d[5] as usize);
-        if n > 62 || i >= n {
+        if n > 96 || i >= n {
             return None;
         }
         if n == 1 {
@@ -43,10 +43,13 @@ impl Inbox {
     }
 }
 pub fn frames(b: &[u8], seq: u32) -> impl Iterator<Item = Vec<u8>> + '_ {
-    b.chunks(PART).enumerate().map(move |(i, chunk)| {
+    sized_frames(b,seq,1060)
+}
+pub fn sized_frames(b:&[u8],seq:u32,size:usize)->impl Iterator<Item=Vec<u8>>+'_ {
+    b.chunks(size).enumerate().map(move |(i, chunk)| {
         let mut d = Vec::with_capacity(chunk.len() + 6);
         d.extend_from_slice(&seq.to_be_bytes());
-        d.push(b.len().div_ceil(PART) as u8);
+        d.push(b.len().div_ceil(size) as u8);
         d.push(i as u8);
         d.extend_from_slice(chunk);
         d

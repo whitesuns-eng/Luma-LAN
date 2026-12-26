@@ -1,4 +1,4 @@
-name: Compare 1.4 and 1.5 outages and traffic
+name: Compare 1.2.2 and 1.3 outages and traffic
 on:
   workflow_dispatch:
   push:
@@ -13,14 +13,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['1.4.0','1.5.0']
+        version: ['1.2.2','1.3.0']
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ matrix.version == '1.4.0' && 'fd2f201dd09172650bf9c792bdad197842d67c43' || github.sha }}
+          ref: ${{ matrix.version == '1.2.2' && 'v1.2.2' || github.sha }}
           path: candidate
           persist-credentials: false
       - name: Compare routing using virtual time
@@ -33,16 +33,8 @@ jobs:
           $source=Get-Content -Raw $path
           if (!$source.Contains('use std::time::Instant;')) { throw 'Clock import missing' }
           Set-Content $path ($source.Replace('use std::time::Instant;', 'use tokio::time::Instant;'))
-          if ('${{ matrix.version }}' -eq '1.4.0') {
-            $lines=Get-Content $path
-            foreach ($change in (Get-Content -Raw ../.github/bench/meter.json | ConvertFrom-Json)) {
-              $idx=[int]$change[0]
-              if ($lines[$idx] -cne $change[1]) {throw "Unexpected baseline line $idx"}
-              $lines[$idx]=$change[2]
-            }
-            Set-Content $path $lines
-          }
-          Add-Content $path ("`n" + (Get-Content -Raw ../.github/bench/traffic.rs))
+          $bench=if ('${{ matrix.version }}' -eq '1.3.0') {'hub-traffic.rs'} else {'traffic.rs'}
+          Add-Content $path ("`n" + (Get-Content -Raw "../.github/bench/$bench"))
           Add-Content src/guard.rs ("`n" + (Get-Content -Raw ../.github/bench/outages.rs))
           Add-Content Cargo.toml '
           [dev-dependencies]

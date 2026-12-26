@@ -294,4 +294,13 @@ fn predictive_switch_avoids_jitter_before_timeout(){
     assert_eq!(b.guarded(1,true),Some(1));
     b.guard.pins.insert(1,0);assert_eq!(b.guarded(1,true),Some(0));
 }
+#[test]
+fn multipath_preserves_small_packets_and_uses_both_bulk_lanes(){
+    let mut b=Board::default();let (a,qa)=path(20);let (c,qc)=path(24);
+    b.lanes.insert((1,0),a);b.lanes.insert((1,1),c);b.selected.insert(1,0);
+    for _ in 0..10 {assert!(b.forward(1,vec![1;1200],false));}
+    assert_eq!((qa.len(),qc.len()),(5,5));
+    for _ in 0..10 {assert!(b.forward(1,vec![1;128],false));}
+    assert_eq!((qa.len(),qc.len()),(15,5));
+}
 }

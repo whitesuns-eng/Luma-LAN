@@ -73,7 +73,7 @@ impl App {
     ) {
         let o = &mut self.prefs.advanced;
         let mut changed = ui
-            .checkbox(&mut o.mesh, "Mesh · прямые связи гостей")
+            .checkbox(&mut o.mesh, "Хаб 1.3 · равноправные участники (после переподключения)")
             .changed();
         changed |= ui
             .checkbox(&mut o.smart, "Smart Routing · выбор маршрута")
@@ -95,7 +95,7 @@ impl App {
                 n.options(o.clone());
             }
         }
-        ui.small("Автовосстановление включено постоянно. Хост держит адрес 180 с после разрыва.");
+        ui.small("Одинаковый режим нужен всей сети. Для клиентов 1.2.2 отключите хаб у всех.");
         ui.separator();
         let p = &mut self.panel;
         if !states.contains_key(&p.room) {
@@ -114,6 +114,14 @@ impl App {
             });
         let s = &states[&p.room];
         let t=&s.traffic;
+        if s.coordinator!=0 {ui.small(format!("Координатор 10.186.{}.{} · игровые пакеты идут напрямую",s.subnet,s.coordinator));}
+        ui.small(format!("Smart MTU · фрагмент {} Б   /   смен сети {}",s.mtu,s.roams));
+        if !s.discovery.is_empty(){
+            ui.collapsing("LAN Discovery · рассылки за 30 с",|ui|{
+                for &(id,port) in s.discovery.keys(){ui.label(format!("10.186.{}.{} → UDP {}",s.subnet,id,port));}
+                ui.small("Это порты рассылки. Порт игрового сервера может отличаться.");
+            });
+        }
         let mib=|v:u64|v as f64/1048576.;
         ui.group(|ui|{
             ui.strong("Трафик сети за сеанс");

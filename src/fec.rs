@@ -1,7 +1,7 @@
 // Systematic XOR parity. Never hold ordinary data waiting for the end of a block.
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-const MAX: usize = 1066;
+const MAX: usize = 1406;
 fn xor(acc: &mut Vec<u8>, b: &[u8]) {
     if b.len() > acc.len() {
         acc.resize(b.len(), 0);

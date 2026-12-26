@@ -1,11 +1,13 @@
 #[path = "resilience.rs"]
 mod resilience;
+#[path="hub.rs"] mod hub;
+#[path="link.rs"] mod link;
 #[path="guard.rs"] mod guard;
 use super::*;
 use iroh::{
     Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey, endpoint::Connection,
 };
-use packets::{Inbox, frames};
+use packets::Inbox;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{
     Arc, Mutex,
@@ -28,6 +30,10 @@ pub struct Peer {
 }
 #[derive(Default, Clone)]
 pub struct Status {
+    pub coordinator:u8,
+    pub discovery:BTreeMap<(u8,u16),Instant>,
+    pub mtu:usize,
+    pub roams:u64,
     pub traffic:Traffic,
     pub diag: BTreeMap<u8, Report>,
     pub log: VecDeque<String>,
@@ -83,9 +89,12 @@ async fn attach(router: Router, mut input: mpsc::Receiver<Vec<u8>>, id: u8) -> R
     let tun = Device(a.clone());
     let b = a.clone();
     let r = router.clone();
+    let (queue,rx)=mpsc::channel(512);
+    tokio::spawn(link::schedule(r,rx));
+    let drops=router.view.clone();
     std::thread::spawn(move || {
         while let Ok(p) = b.receive_blocking() {
-            r.route(p.bytes().to_vec(), 0)
+            if queue.try_send(p.bytes().to_vec()).is_err(){drops.lock().unwrap().congested+=1;}
         }
     });
     let stats=router.view.clone();
@@ -386,6 +395,8 @@ fn event(s: &mut Status, text: String) {
 }
 #[derive(Clone)]
 struct Router {
+    hub:bool,
+    local:Arc<Mutex<BTreeMap<usize,(Endpoint,EndpointAddr)>>>,
     host: bool,
     view: View,
     board: Arc<Mutex<Board>>,
@@ -396,6 +407,7 @@ impl Router {
     fn new(host: bool, nick: String, v: View, inject: Port, opts: Arc<Mutex<Options>>) -> Self {
         Self {
             host,
+            hub:false,local:Default::default(),
             view: v,
             board: Arc::new(Mutex::new(Board {
                 nick,
@@ -418,7 +430,7 @@ impl Router {
         }
         let source = if via == 0 {
             my
-        } else if !self.host && via == 1 {
+        } else if !self.hub && !self.host && via == 1 {
             0
         } else {
             via
@@ -426,6 +438,13 @@ impl Router {
         let Some(dst) = destination(&d, net, source) else {
             return;
         };
+        if dst==255 && via!=0 {
+            if let Some(port)=link::discovery(&d) {
+                let mut s=self.view.lock().unwrap();
+                s.discovery.retain(|_,t|t.elapsed()<Duration::from_secs(30));
+                if s.discovery.len()<128 {s.discovery.insert((via,port),Instant::now());}
+            }
+        }
         if via != 0 && (dst == my || dst == 255) && d[15] != my {
             if self.inject.try_send(d.clone()).is_err() { self.view.lock().unwrap().injection_drops += 1; }
         }
@@ -434,13 +453,13 @@ impl Router {
         }
         let mut b = self.board.lock().unwrap();
         let duplicate = self.opts.lock().unwrap().duplicate;
-        let targets = if self.host && dst == 255 {
+        let targets = if (self.hub || self.host) && dst == 255 {
             b.selected
                 .keys()
                 .copied()
                 .filter(|id| *id != via)
                 .collect::<Vec<_>>()
-        } else if !self.host && (dst == 255 || !b.selected.contains_key(&dst)) {
+        } else if !self.hub && !self.host && (dst == 255 || !b.selected.contains_key(&dst)) {
             vec![1]
         } else {
             vec![dst]
@@ -451,7 +470,7 @@ impl Router {
                 if !b.forward(target, d.clone(), duplicate) {
                     self.view.lock().unwrap().congested += 1;
                 }
-            } else if target == 1 || b.leases.contains_key(&target) {
+            } else if (self.hub && b.directory.contains_key(&target)) || target == 1 || b.leases.contains_key(&target) {
                 b.hold_recent(target,&d);
             }
         }
@@ -460,7 +479,7 @@ impl Router {
         let opts = self.opts.lock().unwrap().clone();
         let mut b = self.board.lock().unwrap();
         let mut s = self.view.lock().unwrap();
-        if !self.host && b.known.is_some_and(|t| t.elapsed().as_secs() > 180) {
+        if !self.hub && !self.host && b.known.is_some_and(|t| t.elapsed().as_secs() > 180) {
             b.directory.clear();
             s.roster.clear();
         }
@@ -481,7 +500,7 @@ impl Router {
             b.watch(id,&opts,sample,&mut s);
             let mut new = b.guarded(id, opts.smart);
             let old = b.selected.get(&id).copied();
-            if !self.host && id != 1 {
+            if !self.hub && !self.host && id != 1 {
                 if !opts.mesh {
                     new = None;
                 }
@@ -564,7 +583,7 @@ impl Router {
                     if old.is_some() {
                         b.selected.remove(&id);
                         s.peers.remove(&id);
-                        let fallback = !self.host && id != 1 && b.selected.contains_key(&1);
+                        let fallback = !self.hub && !self.host && id != 1 && b.selected.contains_key(&1);
                         if fallback {
                             s.switches += 1;
                             event(&mut s, format!(".{id} через хоста"));
@@ -594,7 +613,8 @@ impl Router {
                 ));
             }
         }
-        if !self.host && s.my != 0 {
+        s.discovery.retain(|_,t|t.elapsed()<Duration::from_secs(30));
+        if self.hub && s.my!=0 {s.note=if s.coordinator==s.my {"Хаб · координатор"} else {"Хаб · прямые соединения"}.into();} else if !self.host && s.my != 0 {
             s.note = if b.selected.contains_key(&1) {
                 "Адаптер готов".into()
             } else {
@@ -675,7 +695,7 @@ async fn channel(
             },
         );
     }
-    let _roster = if !r.host && id == 1 {
+    let _roster = if !r.hub && !r.host && id == 1 {
         let c = c.clone();
         let r = r.clone();
         Some(Monitor(tokio::spawn(async move {
@@ -803,7 +823,8 @@ async fn pump(
         game_probe=false;sent_at=Instant::now();
         nonce=nonce.wrapping_add(1);let mut data=vec![7];data.extend(nonce.to_be_bytes());emit(c,r,data)?;} frame=rx.recv()=>{
         let Some(d)=frame else{break};seq=seq.wrapping_add(1);tx+=d.len()as u64;
-        for part in frames(&d,seq){
+        let size=link::part(c.max_datagram_size(),r.hub);
+        for part in packets::sized_frames(&d,seq,size){
         let(data,extra)=enc.encode(&part,h.block);
         if compact && sent_at.elapsed()>=Duration::from_millis(15) && data.len()<=1100 {
             nonce=nonce.wrapping_add(1);
@@ -875,7 +896,7 @@ async fn pump(
         {
         let mut b=r.board.lock().unwrap();
         if opts.fec&&opts.burst&&b.guard.active(id){h.block=3;}
-        if !r.host&&id!=1&&(!opts.mesh||b.directory.get(&id).and_then(|a|a.1.get(&i))!=Some(&c.remote_id())){break}
+        if (r.hub||(!r.host&&id!=1))&&((!r.hub&&!opts.mesh)||b.directory.get(&id).and_then(|a|a.1.get(&i))!=Some(&c.remote_id())){break}
         let Some(p)=b.lanes.get_mut(&(id,i))else{break};
         if p.connection!=tag{break}
         if last>p.ack{p.ack=last;}p.h=h.clone();
@@ -892,7 +913,7 @@ async fn pump(
         }
         if let Some(list)=roster{roster_tx.send_replace(Some(serde_json::to_vec(&list)?));}
         {
-        let mut s=r.view.lock().unwrap();let rep=s.diag.entry(id).or_default();
+        let mut s=r.view.lock().unwrap();s.mtu=link::part(c.max_datagram_size(),r.hub);let rep=s.diag.entry(id).or_default();
         rep.tx+=tx;rep.rx+=received;rep.overhead+=overhead;rep.saved+=dec.recovered-recovered;
         recovered=dec.recovered;tx=0;received=0;overhead=0;
         }
@@ -975,7 +996,7 @@ async fn guest_lane(ep: Endpoint, a: EndpointAddr, r: Router, i: usize, join: Ar
     }
 }
 async fn mesh_accept(ep: Endpoint, c: Connection, r: Router, i: usize) -> Res<()> {
-    if !r.opts.lock().unwrap().mesh {
+    if !r.hub && !r.opts.lock().unwrap().mesh {
         return Ok(());
     }
     let (id, nick) = {
@@ -995,14 +1016,14 @@ async fn mesh_loop(index: usize, ep: Endpoint, base: EndpointAddr, r: Router) {
     loop {
         sleep(Duration::from_secs(2)).await;
         jobs.retain(|_, h| !h.is_finished());
-        if !r.opts.lock().unwrap().mesh {
+        if !r.hub && !r.opts.lock().unwrap().mesh {
             continue;
         }
         let (my, dir) = {
             let b = r.board.lock().unwrap();
             (b.member, b.directory.clone())
         };
-        if my < 2 {
+        if my == 0 || (!r.hub && my < 2) {
             continue;
         }
         for (&id, (name, lanes, _)) in dir.iter().filter(|(id, _)| **id > my) {
@@ -1051,14 +1072,24 @@ let online=p.online.clone();
 loop{
 let mut children=tokio::task::JoinSet::new();
 if !r.host{
-children.spawn(guest_lane(p.ep.clone(),p.addr.clone(),r.clone(),i,join.clone()));
+if r.hub {r.local.lock().unwrap().insert(i,(p.ep.clone(),p.addr.clone()));}else{children.spawn(guest_lane(p.ep.clone(),p.addr.clone(),r.clone(),i,join.clone()));}
 children.spawn(mesh_loop(i,p.ep.clone(),p.addr.clone(),r.clone()));
 }
 let mut healthy=Instant::now();
+let mut local_ip=link::source_ip();
 let mut tick=tokio::time::interval(Duration::from_secs(2));
 loop{
 tokio::select!{
 _=tick.tick()=>{
+let now_ip=link::source_ip();
+if now_ip!=local_ip{
+    local_ip=now_ip;
+    let e=p.ep.clone();children.spawn(async move{e.network_change().await;});
+    if i==0 {let mut s=r.view.lock().unwrap();s.roams+=1;event(&mut s,"Сеть изменилась · обновляю маршруты".into());}
+    let mut b=r.board.lock().unwrap();
+    b.guard.warm.clear();
+    b.guard.healthy.clear();
+}
 if p.ep.addr().relay_urls().next().is_some()||r.board.lock().unwrap().lanes.keys().any(|key|key.1==i){healthy=Instant::now();}
 else if healthy.elapsed().as_secs()>=16+2*i as u64{break;}
 }
@@ -1075,6 +1106,7 @@ _=children.join_next(),if !children.is_empty()=>{}
 }
 }
 event(&mut r.view.lock().unwrap(),format!("{} · повтор подключения",REG[i]));
+r.local.lock().unwrap().remove(&i);
 children.shutdown().await;
 p.ep.close().await;drop(p);
 {let mut b=r.board.lock().unwrap();b.lanes.retain(|key,_|key.1!=i);}
@@ -1135,13 +1167,15 @@ impl Network {
         let online = Arc::new(AtomicU8::new(0));
         let opts = Arc::new(Mutex::new(options));
         let (inject, incoming) = mpsc::channel(512);
-        let r = Router::new(
-            room.host,
+        let hub=opts.lock().unwrap().mesh;
+        let mut r = Router::new(
+            room.host && !hub,
             room.nick.clone(),
             view.clone(),
             inject,
             opts.clone(),
         );
+        r.hub=hub;
         let board = r.board.clone();
         let (s, o) = (view.clone(), online.clone());
         rt.spawn(async move {
@@ -1179,11 +1213,13 @@ async fn run(
     {
         let mut s = r.view.lock().unwrap();
         s.subnet = k[0] % 250 + 1;
-        s.note = "Поиск хоста…".into();
+        s.note = if r.hub {"Поиск участников хаба…"}else{"Поиск хоста… "}.into();
     }
-    let routes = paths(k, room.host, online, r.view.clone()).await?;
+    let k=if r.hub {*blake3::keyed_hash(&k,b"luma-hub-v1").as_bytes()}else{k};
+    let routes = paths(k, r.host, online, r.view.clone()).await?;
     let join = Arc::new(identity(&room, &k));
     let endpoints: Vec<_> = routes.iter().map(|p| p.ep.clone()).collect();
+    let _directory=r.hub.then(||hub::spawn(r.clone(),k,join.clone(),room.host));
     let worker = Monitor(tokio::spawn(serve(routes, r.clone(), k, join)));
     let my = loop {
         let n = r.board.lock().unwrap().member;

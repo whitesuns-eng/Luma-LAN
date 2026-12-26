@@ -1,5 +1,17 @@
 # Luma LAN
 
+## 1.3.0 hub preview
+
+Use the same mode on all PCs. Under Advanced, enable **Хаб 1.3** and reconnect to use the new room protocol. Disable it for legacy rooms with 1.2.2. The public download below is the stable build.
+
+Members connect directly to each other using four Iroh endpoints each. One participant maintains the directory, and another connected participant can take over. Game packets do not pass through the directory. The room cannot migrate a game server or keep a game running after its host exits. Simultaneous network partitions can lead to competing coordinators. Use trusted peers and a long random password.
+
+- Smart MTU sizes tunnel fragments from the transport datagram limit.
+- QoS favors small UDP packets during adapter bursts. Multipath shares bulk frames across healthy routes with similar RTTs.
+- IPv4 broadcast and multicast sent through the virtual adapter reach the connected peers. Advanced shows recent UDP announcement ports. Games bound only to the physical NIC may require direct IP.
+- A change in the default IPv4 source triggers a route refresh. The virtual adapter stays up.
+
+
 **Play LAN games with friends across the internet.** Luma LAN is a Windows app written in Rust. Create a private room, share its name and password, and connect to a friend's virtual IPv4 address from your game.
 
 [Download 1.2.2 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.2.2/LumaLAN-1.2.2-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.2.2) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)

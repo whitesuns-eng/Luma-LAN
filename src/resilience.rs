@@ -130,7 +130,19 @@ impl Board {
         let chosen=preferred.map(|(i,_)|i)
             .or_else(||self.backups(id,current.unwrap_or(usize::MAX))[0])
             .or(current);
-        let Some(i)=chosen else {return false;};
+        let Some(mut i)=chosen else {return false;};
+        // Stripe bulk frames only. Real-time packets stay on the preferred lane.
+        if d.len()>=900 && current==Some(i) && !self.guard.pins.contains_key(&id)
+            && self.numbers.get(&id).copied().unwrap_or(0)%2==1 {
+            let p=&self.lanes[&(id,i)];
+            if !Self::stale(p) && p.h.loss<2. && p.h.jitter<12. {
+                if let Some(((_,j),_))=self.lanes.iter().filter(|((who,j),alt)|
+                    *who==id&&*j!=i&&alt.h.ready&&!Self::stale(alt)&&!alt.tx.is_closed()
+                    &&alt.tx.capacity()>=128&&alt.h.loss<2.&&alt.h.jitter<12.
+                    &&p.h.rtt.abs_diff(alt.h.rtt)<=10)
+                    .min_by_key(|(_,alt)|alt.h.score(0)){i=*j;}
+            }
+        }
         let Some(path)=self.lanes.get(&(id,i)) else {return false;};
         let age = path.ack.elapsed().as_millis();
         let deadline=if path.h.idle {180} else {30+(path.h.jitter as u128).min(25)};
