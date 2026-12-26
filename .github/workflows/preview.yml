@@ -69,11 +69,11 @@ jobs:
         run: |
           Copy-Item driver/wintun/LICENSE.txt scan/Wintun-LICENSE.txt
           Copy-Item README.md scan/
-          Compress-Archive scan/* LumaLAN-1.2.0-windows-x64.zip
-          Get-FileHash LumaLAN-1.2.0-windows-x64.zip | Format-List
+          Compress-Archive scan/* LumaLAN-1.2.1-windows-x64.zip
+          Get-FileHash LumaLAN-1.2.1-windows-x64.zip | Format-List
       - uses: actions/upload-artifact@v4
         with:
-          name: LumaLAN-1.2.0
-          path: LumaLAN-1.2.0-windows-x64.zip
+          name: LumaLAN-1.2.1
+          path: LumaLAN-1.2.1-windows-x64.zip
           compression-level: 0
           retention-days: 30

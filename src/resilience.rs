@@ -68,7 +68,14 @@ impl Router {
                 *prev = epoch;
                 *buf = Buffer::default();
             }
-            buf.receive(d, smooth)
+            let frames=buf.receive(d, smooth);
+            if !frames.is_empty() {
+                if let Some(last)=b.guard.arrivals.insert(id,Instant::now()){
+                    let ms=last.elapsed().as_millis();
+                    if (300..=30000).contains(&ms){ b.guard.note(id,format!("data_gap_ms={ms}")); }
+                }
+            }
+            frames
         };
         for d in frames {
             self.route(d, id);
@@ -97,12 +104,14 @@ impl Board {
         p.ack.elapsed().as_millis() >= Self::limit(p) as u128
     }
     pub(super) fn forward(&mut self, id: u8, d: Vec<u8>, duplicate: bool) -> bool {
-        let Some(&i) = self.selected.get(&id) else {
-            return false;
-        };
-        let Some(path) = self.lanes.get(&(id, i)) else {
-            return false;
-        };
+        let current=self.selected.get(&id).copied();
+        let primary=current.and_then(|i|self.lanes.get(&(id,i)).map(|p|(i,p)));
+        let chosen=primary.filter(|(_,p)|!Self::stale(p)&&!p.tx.is_closed()&&p.tx.capacity()>=64)
+            .or_else(||self.lanes.iter()
+                .filter(|((who,j),p)|*who==id && Some(*j)!=current && p.h.ready && !Self::stale(p) && !p.tx.is_closed() && p.tx.capacity()>=64)
+                .min_by_key(|(_,p)|p.h.score(0)).map(|((_,i),p)|(*i,p)))
+            .or(primary);
+        let Some((i,path))=chosen else {return false;};
         let age = path.ack.elapsed().as_millis();
         let risk = age >= 65 || path.h.loss >= 3. || path.h.jitter >= 20.;
         let window = self.protect.entry(id).or_insert(None);
@@ -122,7 +131,7 @@ impl Board {
             if let Some((_, alt)) = self
                 .lanes
                 .iter()
-                .filter(|((who, j), p)| *who == id && *j != i && p.h.ready && !Self::stale(p))
+                .filter(|((who, j), p)| *who == id && *j != i && !p.tx.is_closed() && p.tx.capacity() >= (if sent {64} else {1}) && p.h.ready && !Self::stale(p))
                 .min_by_key(|(_, p)| p.h.score(0))
             {
                 let second=alt.tx.try_send(packet).is_ok();

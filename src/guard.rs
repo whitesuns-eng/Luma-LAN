@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct Guard {
     pub(super) pins: BTreeMap<u8,usize>,
     pub(super) spare: BTreeMap<u8,usize>,
+    pub(super) arrivals:BTreeMap<u8,Instant>,
     stalled: std::collections::BTreeSet<Lane>,
     pub(super) warm:BTreeMap<Lane,Instant>,
     pub(super) healthy: BTreeMap<Lane,Instant>,
@@ -69,7 +70,7 @@ impl Board{
         }
         if sample {
             let r=s.diag.entry(id).or_default();
-            self.guard.note(id,format!("traffic tx={} rx={} recovered={} copies={} queue_drops_total={} switches_total={}",r.tx,r.rx,r.saved,self.guard.copies.get(&id).copied().unwrap_or_default(),s.congested,s.switches));
+            self.guard.note(id,format!("traffic tx={} rx={} recovered={} copies={} queue_drops_total={} switches_total={} adapter_drops_total={}",r.tx,r.rx,r.saved,self.guard.copies.get(&id).copied().unwrap_or_default(),s.congested,s.switches,s.injection_drops));
         }
     }
     pub(super) fn guarded(&self,id:u8,smart:bool)->Option<usize>{
@@ -103,7 +104,7 @@ impl Network{
     pub fn export(&self)->String{
         let mut b=self.board.lock().unwrap();
         b.guard.prune();
-        let mut out=String::from("Luma LAN 1.1.0\nUTC_unix_ms\tpeer_slot\tevent\n");
+        let mut out=format!("Luma LAN {}\nUTC_unix_ms\tpeer_slot\tevent\n",env!("CARGO_PKG_VERSION"));
         for (_,line) in &b.guard.records{out.push_str(line);out.push('\n');}
         out
     }
@@ -143,5 +144,19 @@ fn burst_copies_and_expires(){
 fn black_box_expires_old_records(){
     let mut g=Guard::default();g.records.push_back((Instant::now()-Duration::from_secs(901),"old".into()));
     g.note(1,"current".into());assert_eq!(g.records.len(),1);assert!(g.records[0].1.ends_with("current"));
+}
+#[test]
+fn missing_lane_before_next_tick(){
+    let mut b=Board::default();let (c,mut rx)=path(10);
+    b.selected.insert(1,0);b.lanes.insert((1,1),c);
+    assert!(b.forward(1,vec![4;64],false));assert!(rx.try_recv().is_ok());
+}
+#[test]
+fn bypass_backlog_without_duplicating_into_it(){
+    let mut b=Board::default();let (a,rx)=path(10);let (c,mut alt)=path(12);
+    for _ in 0..200 {a.tx.try_send(vec![1]).unwrap();}
+    b.lanes.insert((1,0),a);b.lanes.insert((1,1),c);b.selected.insert(1,0);
+    b.guard.burst(1);assert!(b.forward(1,vec![1;64],true));
+    assert!(alt.try_recv().is_ok());assert_eq!(rx.len(),200);
 }
 }

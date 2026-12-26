@@ -2,9 +2,9 @@
 
 **Play LAN games with friends across the internet.** Luma LAN is a Windows app written in Rust. Create a private room, share its name and password, and connect to a friend's virtual IPv4 address from your game.
 
-[Download 1.2.0 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.2.0/LumaLAN-1.2.0-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.2.0) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
+[Download 1.2.1 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.2.1/LumaLAN-1.2.1-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.2.1) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
 
-**1.2.0 · Windows x64 · Russian interface · English guide**
+**1.2.1 · Windows x64 · Russian interface · English guide**
 
 ## Automatic updates in 1.2
 
@@ -24,7 +24,7 @@ Choose **Выход** from the tray to install a pending update. Closing the win
 
 ## Start a session
 
-1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.2.0/LumaLAN-1.2.0-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `LumaLAN.exe`. Approve the Windows administrator prompt to create a virtual adapter.
+1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.2.1/LumaLAN-1.2.1-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `LumaLAN.exe`. Approve the Windows administrator prompt to create a virtual adapter.
 2. One player selects **+ → Создать сеть** (Create network). Choose a nickname and room name of at least three characters each. Use a long, unique password and share it privately.
 3. Friends select **+ → Войти в сеть** (Join network) and enter the same room name and password. Keep the room host online.
 4. Start the game server on its virtual IP. Click the host's address in Luma LAN to copy it. Use the game's direct connect option with that IP and the game port.
@@ -57,7 +57,11 @@ Install Rust stable with the MSVC toolchain, Visual Studio C++ Build Tools and t
 Maintainers can run this from any authenticated GitHub CLI session with write access, including a cloud shell. GitHub Actions runs the tests, builds the executable on Windows, checks the Wintun DLL against its SHA-256 digest and publishes the ZIP with a checksum file.
 
 ```sh
-gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.2.0
+gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.2.1
 ```
 
 The version must match Cargo.toml. Use a fresh release number for each publication. Existing release tags are not replaced. [Watch the build](https://github.com/whitesuns-eng/Luma-LAN/actions/workflows/release.yml).
+
+## Stability in 1.2.1
+
+Roster updates run separately from game traffic. A healthy standby can take packets immediately if the selected lane stalls, disappears or builds a backlog. Black Box reports late heartbeat intervals, adapter drops and gaps between delivered data frames. Idle time can also cause a gap.

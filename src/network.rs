@@ -33,6 +33,7 @@ pub struct Status {
     pub switches: u64,
     pub restored: u64,
     pub congested: u64,
+    pub injection_drops: u64,
     pub nat: [String; 4],
     pub routes: Vec<String>,
 
@@ -86,12 +87,13 @@ async fn attach(router: Router, mut input: mpsc::Receiver<Vec<u8>>, id: u8) -> R
             r.route(p.bytes().to_vec(), 0)
         }
     });
+    let stats=router.view.clone();
     tokio::spawn(async move {
         while let Some(d) = input.recv().await {
             if let Ok(mut p) = a.allocate_send_packet(d.len() as u16) {
                 p.bytes_mut().copy_from_slice(&d);
                 a.send_packet(p);
-            }
+            } else { stats.lock().unwrap().injection_drops += 1; }
         }
     });
     let mut s = router.view.lock().unwrap();
@@ -394,7 +396,7 @@ impl Router {
             return;
         };
         if via != 0 && (dst == my || dst == 255) && d[15] != my {
-            let _ = self.inject.try_send(d.clone());
+            if self.inject.try_send(d.clone()).is_err() { self.view.lock().unwrap().injection_drops += 1; }
         }
         if (!self.host && via != 0) || dst == my {
             return;
@@ -611,7 +613,9 @@ fn kind(ep: &Endpoint, c: &Connection) -> &'static str {
 
 async fn roster_task(c: Connection, r: Router) -> Res<()> {
     loop {
-        let msg: Roster = serde_json::from_slice(&read(&c).await?)?;
+        let mut stream = c.accept_uni().await?;
+        let Ok(Ok(bytes)) = timeout(Duration::from_secs(3), stream.read_to_end(65536)).await else { continue };
+        let msg: Roster = serde_json::from_slice(&bytes)?;
         let mut b = r.board.lock().unwrap();
         if b.epoch != msg.epoch || b.stamp >= msg.serial {
             continue;
@@ -680,6 +684,23 @@ async fn pump(
     tag: usize,
     mut rx: mpsc::Receiver<Vec<u8>>,
 ) -> Res<()> {
+    // Never block datagrams on a reliable control stream. Keep only the newest snapshot.
+    let (roster_tx, mut updates) = tokio::sync::watch::channel(None::<Vec<u8>>);
+    let _publisher = if r.host {
+        let conn = c.clone();
+        let router = r.clone();
+        Some(Monitor(tokio::spawn(async move {
+            while updates.changed().await.is_ok() {
+                let snapshot = updates.borrow_and_update().clone();
+                if let Some(bytes) = snapshot {
+                    if !matches!(timeout(Duration::from_secs(3),send(&conn,&bytes)).await, Ok(Ok(_))) {
+                        router.board.lock().unwrap().guard.note(id,format!("roster_send_failed lane={i}"));
+                    }
+                }
+            }
+        })))
+    } else { None };
+    let mut previous_beat=Instant::now();
     let mut fast = tokio::time::interval(Duration::from_millis(40));
     fast.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut warm=tokio::time::interval(Duration::from_secs(1));
@@ -747,6 +768,9 @@ async fn pump(
         }
         }
         _=beat.tick()=>{
+        let elapsed=previous_beat.elapsed().as_millis();
+        previous_beat=Instant::now();
+        if elapsed>850 {r.board.lock().unwrap().guard.note(id,format!("beat_interval_ms={elapsed} lane={i}"));}
         if last.elapsed().as_secs()>if h.ready{6}else{40}{break}
         let opts=r.opts.lock().unwrap().clone();
         let n=probes.len().saturating_sub(2);
@@ -776,7 +800,7 @@ async fn pump(
         }
         }
         }
-        if let Some(list)=roster{timeout(Duration::from_secs(3),send(c,&serde_json::to_vec(&list)?)).await??;}
+        if let Some(list)=roster{roster_tx.send_replace(Some(serde_json::to_vec(&list)?));}
         {
         let mut s=r.view.lock().unwrap();let rep=s.diag.entry(id).or_default();
         rep.tx+=tx;rep.rx+=received;rep.overhead+=overhead;rep.saved+=dec.recovered-recovered;
