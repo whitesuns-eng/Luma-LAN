@@ -26,11 +26,18 @@ fn verified(bytes:&[u8])->Res<Envelope>{
 }
 #[derive(Default)]
 struct Registry {
+    attempts:BTreeMap<EndpointId,(Instant,u16)>,
     snapshot:Snapshot,
     seen:BTreeMap<u8,Instant>,
     reserved:BTreeMap<u8,([u8;32],Instant)>,
 }
 impl Registry {
+    fn admit(&mut self,id:EndpointId)->bool{
+        self.attempts.retain(|_,(t,_)|t.elapsed().as_secs()<60);
+        if self.attempts.len()>=1024&&!self.attempts.contains_key(&id){return false}
+        let counter=self.attempts.entry(id).or_insert((Instant::now(),0));
+        counter.1=counter.1.saturating_add(1);counter.1<=40
+    }
     fn process(&mut self,h:Hello,k:&[u8;32],cmd:Option<&Request>)->Res<Snapshot>{
         if h.proof!=proof(k) || !(3..=24).contains(&h.entry.name.trim().chars().count())
             || h.entry.name.chars().any(char::is_control) || h.entry.keys.is_empty()
@@ -41,6 +48,8 @@ impl Registry {
             let mut known=self.snapshot.pending.clone();
             for entry in self.snapshot.members.values(){known.insert(hex(&entry.token),entry.name.clone());}
             if self.snapshot.policy.change(&id,request,&known){
+                
+                if let crate::policy::Op::Ban(t)=&request.op {self.snapshot.policy.leases.remove(t);}
                 let policy=&self.snapshot.policy;
                 self.snapshot.pending.retain(|token,_|!policy.permits(token)&&!policy.denied(token));
                 self.snapshot.members.retain(|_,entry|policy.permits(&hex(&entry.token)));
@@ -76,9 +85,14 @@ impl Registry {
         self.seen.retain(|_,t|t.elapsed()<Duration::from_secs(40));
         self.snapshot.members.retain(|id,_|self.seen.contains_key(id));
         self.reserved.retain(|_,(_,t)|t.elapsed()<Duration::from_secs(180));
+        let who=hex(&e.token);
+        let leases=&mut self.snapshot.policy.leases;
+        let preferred=leases.get(&who).copied().unwrap_or(h.preferred);
         let id=self.reserved.iter().find(|(_,v)|v.0==e.token).map(|(&id,_)|id)
-            .or_else(||std::iter::once(h.preferred).chain(1..=254).find(|i|(1..=254).contains(i)&&!self.reserved.contains_key(i)))
+            .or_else(||std::iter::once(preferred).chain(1..=254).find(|i|(1..=254).contains(i)&&!self.reserved.contains_key(i)&&!leases.iter().any(|(t,v)|t!=&who&&v==i)))
             .ok_or("Hub full")?;
+        leases.retain(|t,v|*v!=id||*t==who);
+        leases.insert(who,id);
         self.seen.insert(id,now);
         self.reserved.insert(id,(e.token,now));
         self.snapshot.members.insert(id,e);
@@ -91,7 +105,7 @@ impl Registry {
     }
     fn inherit(snapshot:Snapshot)->Self{
         let now=Instant::now();
-        Self{seen:snapshot.members.keys().map(|&id|(id,now)).collect(),
+        Self{attempts:Default::default(),seen:snapshot.members.keys().map(|&id|(id,now)).collect(),
             reserved:snapshot.members.iter().map(|(&id,e)|(id,(e.token,now))).collect(),snapshot}
     }
 }
@@ -124,4 +138,17 @@ fn approval_then_kick_ban_and_failover(){
     let mut inherited=Registry::inherit(reg.snapshot);
     assert!(!inherited.process(member(2),&k,None).unwrap().denied.is_empty());
     assert!(!inherited.snapshot.members.contains_key(&2));
+}
+
+#[cfg(test)]
+#[test]
+fn persistent_addresses_and_budget(){
+    let mut reg=Registry::default();let k=[2;32];
+    let h=|i:u8|Hello{proof:proof(&k),preferred:5,entry:Entry{token:[i;32],name:"tester".into(),keys:BTreeMap::from([(0,iroh::SecretKey::from_bytes(&[i;32]).public())])}};
+    assert_eq!(reg.join(h(2),&k).unwrap(),5);
+    reg=Registry{snapshot:Snapshot{policy:reg.snapshot.policy.clone(),..Default::default()},..Default::default()};
+    assert_ne!(reg.join(h(3),&k).unwrap(),5);
+    assert_eq!(reg.join(h(2),&k).unwrap(),5);
+    let id=h(2).entry.keys[&0];
+    for _ in 0..40{assert!(reg.admit(id));}assert!(!reg.admit(id));
 }

@@ -51,16 +51,17 @@ async fn endpoint(secret:SecretKey,relay:RelayUrl)->Res<Endpoint>{
 }
 async fn respond(c:Connection,db:Arc<Mutex<Registry>>,k:[u8;32],ids:Ids)->Res<()>{
     if !ids.contains(&c.remote_id()){return Err("Unknown endpoint".into())}
+    if !db.lock().unwrap().admit(c.remote_id()){return Err("Rate limited".into())}
     let bytes=c.accept_uni().await?.read_to_end(4096).await?;
     let Envelope{hello:request,command,..}=verified(&bytes)?;
     if !request.entry.keys.values().any(|id|*id==c.remote_id()) ||
         !request.entry.keys.values().all(|id|ids.contains(id)){return Err("Endpoint mismatch".into())}
     let bytes={
         let mut registry=db.lock().unwrap();
-        let rev=registry.snapshot.policy.rev;
+        let rev=registry.snapshot.policy.clone();
         registry.snapshot.leader=255;
         let state=registry.process(request,&k,command.as_ref())?;
-        if rev!=registry.snapshot.policy.rev && !cfg!(test){
+        if rev!=registry.snapshot.policy && !cfg!(test){
             fs::write("policy.tmp",serde_json::to_vec(&registry.snapshot.policy)?)?;
             fs::rename("policy.tmp","policy.json")?;
         }

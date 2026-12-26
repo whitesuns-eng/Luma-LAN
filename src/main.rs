@@ -23,6 +23,8 @@ const GREEN: C = RED;
 const DIM: C = C::from_rgb(92, 92, 89);
 #[derive(Default, Serialize, Deserialize, Clone)]
 struct Room {
+    #[serde(default)] ticket:String,
+    #[serde(default)] seen:BTreeMap<String,(String,u64)>,
     #[serde(default)] policy:policy::Policy,
     #[serde(default)] favorite:bool,
     #[serde(default)] aliases:BTreeMap<String,String>,
@@ -160,6 +162,7 @@ impl App {
         };
 
         let mut prefs = result.unwrap_or_default();
+        let active:Vec<_>=prefs.rooms.iter().enumerate().filter(|(_,r)|r.enabled).map(|(i,_)|i).collect();
         let target = prefs.startup();
         let mut a = Self {
             updates:Default::default(),
@@ -183,6 +186,7 @@ impl App {
             query: String::new(),
         };
         if let Some(i) = target {
+            for other in active.into_iter().filter(|&j|j!=i){a.launch(other);}
             a.launch(i);
             a.save();
         }
@@ -777,7 +781,12 @@ impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { self.updates.finish(); }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.updates.tick(self.prefs.updates_disabled);
-        ctx.request_repaint_after(Duration::from_millis(300));
+        let idle=ctx.input(|i|!i.focused)&&self.hud.is_none();
+        ctx.request_repaint_after(Duration::from_millis(if idle{1000}else{300}));
+        let changes:Vec<_>=self.nets.iter().filter_map(|(&i,n)|n.view.lock().unwrap().reassign.map(|ip|(i,ip))).collect();
+        for (i,ip) in changes{
+            self.nets.remove(&i);self.prefs.rooms[i].preferred=ip;self.launch(i);
+        }
         let mut dirty = false;
         let mut reset = false;
         let states: BTreeMap<usize, Status> = self
@@ -790,6 +799,7 @@ impl eframe::App for App {
             if !s.policy.owner.is_empty() && s.policy!=room.policy {
                 room.policy=s.policy.clone();dirty=true;
             }
+            if s.my!=0 && s.blocked.is_empty() && !room.ticket.is_empty(){room.ticket.clear();dirty=true;}
             if manage::observe(&mut self.manage,room,s){dirty=true;}
             if (s.my > 1 || (s.my==1 && s.coordinator!=0)) && s.my != room.preferred {
                 room.preferred = s.my;

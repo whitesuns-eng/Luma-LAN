@@ -126,8 +126,13 @@ impl Board {
         self.activity.insert(id,Instant::now());
         let current=self.selected.get(&id).copied();
         let primary=current.and_then(|i|self.lanes.get(&(id,i)).map(|p|(i,p)));
+        // Hand off to a confirmed warm path before the watchdog retires the primary.
+        let early=primary.is_some_and(|(i,p)|!p.h.idle && !self.guard.pins.contains_key(&id)
+            && p.ack.elapsed().as_millis()>=u128::from((p.h.rtt+25+(p.h.jitter as u64)).clamp(35,150))
+            && self.guard.spare.get(&id).is_some_and(|&j|j!=i && self.lanes.get(&(id,j)).is_some_and(|a|
+               a.h.ready&&a.ack.elapsed().as_millis()<25&&a.tx.capacity()>=96&&!a.tx.is_closed())));
         let preferred=primary.filter(|(_,p)| p.h.ready&&!Self::stale(p)&&!p.tx.is_closed()&&p.tx.capacity()>=64);
-        let chosen=preferred.map(|(i,_)|i)
+        let chosen=if early{self.guard.spare.get(&id).copied()}else{preferred.map(|(i,_)|i)}
             .or_else(||self.backups(id,current.unwrap_or(usize::MAX))[0])
             .or(current);
         let Some(mut i)=chosen else {return false;};

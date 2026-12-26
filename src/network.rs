@@ -30,6 +30,7 @@ pub struct Peer {
 }
 #[derive(Default, Clone)]
 pub struct Status {
+    pub reassign:Option<u8>,pub yield_to_peer:bool,
     pub policy:crate::policy::Policy,
     pub pending:BTreeMap<String,String>,
     pub devices:BTreeMap<u8,String>,
@@ -337,7 +338,8 @@ pub struct Report {
     pub saved: u64,
     pub overhead: u64,
     pub block: u8,
-    pub samples: VecDeque<(u64, f32, f32)>,
+    pub samples: Arc<VecDeque<(u64, f32, f32)>>,
+    pub fault:String,
     pub speed: (u64, u64),
     speed_base: (u64, u64),
     pub measured: Option<f64>,
@@ -523,9 +525,10 @@ impl Router {
         let Some(dst) = destination(&d, net, source) else {
             return;
         };
-        if self.hub && via==0 && dst!=255 && !self.view.lock().unwrap().policy.ports.is_empty(){
+        if self.hub && via==0 && dst!=255 {
             if let Some((proto,source,service))=flow(&d){
-                if self.view.lock().unwrap().policy.ports.contains(&service){
+                let track={let s=self.view.lock().unwrap();s.policy.ports_for(s.devices.get(&my)).contains(&service)};
+                if track{
                     let mut flows=self.replies.lock().unwrap();
                     if flows.len()>=2048 {flows.retain(|_,t|t.elapsed().as_secs()<120);}
                     if flows.len()<2048{flows.insert((dst,proto,service,source),Instant::now());}
@@ -536,13 +539,13 @@ impl Router {
             let mut s=self.view.lock().unwrap();
             let reply=||dst==my && flow(&d).is_some_and(|(proto,remote,local)|{
                 let h=(d[0] as usize&15)*4;
-                s.policy.ports.contains(&remote) && (proto!=6||d[h+13]&16!=0) &&
+                s.policy.ports_for(s.devices.get(&my)).contains(&remote) && (proto!=6||d[h+13]&16!=0) &&
                     self.replies.lock().unwrap().get(&(via,proto,remote,local)).is_some_and(|t|t.elapsed().as_secs()<120)
             });
             let reject=!s.blocked.is_empty() || (!s.devices.is_empty() && !s.devices.contains_key(&via)) ||
                 (s.policy.isolated && !s.devices.get(&via).is_some_and(|id|s.policy.manager(id))
                     && !s.devices.get(&my).is_some_and(|id|s.policy.manager(id))) ||
-                (!port_allowed(&d,&s.policy.ports)&&!reply());
+                (!port_allowed(&d,s.policy.ports_for(s.devices.get(&via)))&&!reply());
             if reject {s.filtered+=1;return;}
         }
         if dst==255 && via!=0 {
@@ -670,6 +673,11 @@ impl Router {
                         },
                     );
                     let r = s.diag.entry(id).or_default();
+                    r.fault=if b.guard.incidents.get(&id).is_some_and(|x|x.1){"Нет ответа ни по одному маршруту"}
+                        else if b.guard.incidents.contains_key(&id){"Сбой отдельного маршрута · проверь резерв"}
+                        else if h.loss>=2. || h.jitter>=12. {"Нестабильная доставка до участника"}
+                        else if h.kind=="RELAY"{"Прямой UDP не установлен · проверь NAT с обеих сторон"}
+                        else{"Маршрут отвечает"}.into();
                     r.path = format!("{} · {}", h.kind, REG[i]);
                     r.pin=b.guard.pins.get(&id).copied();
                     r.backup=(0..4).filter(|&j|b.warming(id,j)).map(|j|REG[j]).collect::<Vec<_>>().join(" + ");
@@ -678,10 +686,9 @@ impl Router {
                     r.block = h.block;
                     r.jitter = h.jitter;
                     if sample {
-                        if r.samples.len() >= 60 {
-                            r.samples.pop_front();
-                        }
-                        r.samples.push_back((h.rtt, h.loss, h.jitter));
+                        let samples=Arc::make_mut(&mut r.samples);
+                        if samples.len()>=1800{samples.pop_front();}
+                        samples.push_back((h.rtt, h.loss, h.jitter));
                         r.speed = (r.tx - r.speed_base.0, r.rx - r.speed_base.1);
                         r.speed_base = (r.tx, r.rx);
                     }
@@ -898,11 +905,13 @@ async fn pump(
     let mut inbox = Inbox::default();
     let mut prev = Directory::new();
     let mut h = Health::default();
+    let mut eco=false;
+    let mut protection=0f32;
     let mut remote_loss = 0f32;
     let (mut tx, mut received, mut overhead, mut recovered) = (0u64, 0u64, 0u64, 0u64);
     let mut incoming_test: Option<(u32, u32)> = None;
     let mut checking: Option<(u32, Instant)> = None;
-    let mut test_tick = tokio::time::interval(Duration::from_millis(8));
+    let mut test_tick = tokio::time::interval(Duration::from_millis(1));
     test_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
@@ -920,9 +929,10 @@ async fn pump(
             (hot,idle)
         };
         h.idle=idle;
-        let period=pulse_ms(&h,last.elapsed().as_millis() as u64,hot);
-        fast.reset_after(Duration::from_millis(if idle{20}else{period}));
-        if idle && sent_at.elapsed()<Duration::from_millis(120){continue}
+        let period=if eco&&!hot{80}else{pulse_ms(&h,last.elapsed().as_millis() as u64,hot)};
+        let idle_ms=if eco{180}else{150};
+        fast.reset_after(Duration::from_millis(if idle{idle_ms}else{period}));
+        if idle && sent_at.elapsed()<Duration::from_millis(idle_ms-5){continue}
         if game_probe && sent_at.elapsed()<Duration::from_millis(period) {
             fast.reset_after(Duration::from_millis(period).saturating_sub(sent_at.elapsed()).max(Duration::from_millis(1)));
             continue
@@ -957,6 +967,13 @@ async fn pump(
         if data.len()<5{continue}
         let num=u32::from_be_bytes(data[1..5].try_into()?);
         match data[0]{
+        16 if data.len()==13 && r.hub && r.servers.directory.is_none()=>{
+            let mut s=r.view.lock().unwrap();
+            let rev=u64::from_be_bytes(data[5..13].try_into()?);
+            if s.my==s.coordinator && id<s.my && s.devices.contains_key(&id) && rev==s.policy.rev && data[1..5]==*b"LL16"{
+                s.yield_to_peer=true;
+            }
+        }
         11 if data.as_ref()==b"\x0bLL15"=>{emit(c,r,b"\x0cLL15".to_vec())?;}
         12 if data.as_ref()==b"\x0cLL15"=>{compact=true;}
         13 if matches!(data.len(),64|1000)=>{remote_loss=data[5] as f32;let mut reply=data[..6].to_vec();reply[0]=14;emit(c,r,reply)?;}
@@ -998,7 +1015,11 @@ async fn pump(
         let ms=c.rtt().as_millis()as u64;
         if ping>0{h.jitter=h.jitter*0.8+ms.abs_diff(h.rtt)as f32*0.2;}
         h.rtt=ms;h.kind=kind(ep,c);
-        h.block=if opts.fec{fec::width(h.loss.max(remote_loss))}else{0};
+        eco=opts.eco;
+        let short_loss=probes.iter().take(n).rev().take(6).filter(|(_,ok)|!*ok).count();
+        let recent=if short_loss>=2{8.0}else if short_loss==1{3.0}else{0.0};
+        protection=(protection*0.78).max(h.loss).max(remote_loss).max(recent);
+        h.block=if opts.fec && !(eco && protection<0.5){fec::width(protection)}else{0};
         let mut roster=None;
         {
         let mut b=r.board.lock().unwrap();
@@ -1008,7 +1029,7 @@ async fn pump(
         if p.connection!=tag{break}
         if last>p.ack{p.ack=last;}p.h=h.clone();
         if b.selected.get(&id)==Some(&i)&&b.probe.is_some_and(|(who,t)|who==id&&t.elapsed().as_secs()<5)&&checking.is_none(){
-        b.probe=None;let token=rand_epoch()as u32;b.test_token=Some((id,token));checking=Some((token,Instant::now()));
+        b.probe=None;let token=rand_epoch()as u32;b.test_token=Some((id,token));test_tick.reset();checking=Some((token,Instant::now()));
         }
         if r.host&&ping%2==0{
         let list=b.directory();
@@ -1025,12 +1046,16 @@ async fn pump(
         recovered=dec.recovered;tx=0;received=0;overhead=0;
         }
         ping=ping.wrapping_add(1);probes.push_back((ping,false));if probes.len()>62{probes.pop_front();}
+        if ping%10==0 && i==0 && r.hub && r.servers.directory.is_none(){
+            let rev={let s=r.view.lock().unwrap();(s.my>0&&s.my==s.coordinator).then_some(s.policy.rev)};
+            if let Some(rev)=rev{let mut msg=b"\x10LL16".to_vec();msg.extend(rev.to_be_bytes());emit(c,r,msg)?;}
+        }
         if !compact && (ping<=3 || ping%60==0){emit(c,r,b"\x0bLL15".to_vec())?;}
-        let combine=compact && ping%2==0 && r.board.lock().unwrap().warming(id,i);
+        let combine=compact && ping%(if h.idle{4}else{2})==0 && r.board.lock().unwrap().warming(id,i);
         let mut b=vec![if combine{13}else{0}];b.extend(ping.to_be_bytes());b.push(h.loss.round()as u8);
         if combine {
             warm_round=warm_round.wrapping_add(1);
-            let full=warm_round%10==1 || h.loss>=1. || h.jitter>=12. || remote_loss>=1.;
+            let full=warm_round%(if eco{40}else if h.idle{24}else{15})==1 || h.loss>=1. || h.jitter>=12. || remote_loss>=1.;
             b.resize(if full{1000}else{64},0);
         }
         emit(c,r,b)?;
@@ -1285,6 +1310,7 @@ impl Network {
         r.hub=true;
         r.seed=crate::policy::device_seed(&room.identity);
         view.lock().unwrap().policy=room.policy.clone();
+        if !room.ticket.is_empty(){view.lock().unwrap().command=Some(crate::policy::Request{rev:0,op:crate::policy::Op::Redeem(room.ticket.clone())});}
         r.servers=servers;
         let board = r.board.clone();
         let (s, o) = (view.clone(), online.clone());

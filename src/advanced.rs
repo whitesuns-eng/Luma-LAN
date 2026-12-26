@@ -9,6 +9,7 @@ pub struct Options {
     pub mesh: bool,
     pub smart: bool,
     pub fec: bool,
+    pub eco:bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -18,7 +19,7 @@ impl Default for Options {
             burst:true,
             smooth: true,
             smart: true,
-            fec: true,
+            fec: true,eco:false,
         }
     }
 }
@@ -57,7 +58,7 @@ fn chart(ui: &mut egui::Ui, title: &str, values: Vec<f32>, unit: &str) {
         .enumerate()
         .map(|(i, x)| {
             egui::pos2(
-                area.right() - 2. - i as f32 * (area.width() - 4.) / 59.,
+                area.right() - 2. - i as f32 * (area.width() - 4.) / values.len().saturating_sub(1).max(1) as f32,
                 area.bottom() - 3. - x / max.max(1.) * 30.,
             )
         })
@@ -92,6 +93,8 @@ impl App {
             .changed();
         changed |= ui.checkbox(&mut o.burst,"Burst Protection · защита на 5 с").changed();
         ui.small("При простое проверки реже. Резервные маршруты используют короткие пробы и периодически проверяются полным пакетом.");
+        changed|=ui.checkbox(&mut o.eco,"Мобильная сеть · экономить трафик").changed();
+        ui.small("Реже обновляет состав хаба и проверяет резерв. На стабильной линии приостанавливает FEC.");
         if changed {
             *dirty = true;
             for n in self.nets.values() {
@@ -193,14 +196,14 @@ impl App {
                     }
                 });
             if let Some(v) = s.diag.get(&p.peer) {
-                ui.strong(&v.path);
+                ui.strong(&v.path);ui.label(&v.fault);
                 ui.label(format!("Резерв {} · копий {} · защита {}",v.backup,v.copies,if v.burst{"активна"}else{"ожидает"}));
                 let pin=v.pin.is_some();
                 if ui.button(if pin{"Снять закрепление"}else{"Закрепить текущий маршрут"}).clicked(){
                     if let Some(net)=self.nets.get(&p.room){net.pin(p.peer,!pin);}
                 }
                 if let Some(i)=v.pin{ui.small(format!("Закреплён {} до отключения. При сбое доступен резерв.",["EU","US-E","US-W","AP"][i]));}
-                ui.small("Последние 60 замеров · контрольные пакеты");
+                ui.small("До 30 минут активной связи · контрольные пакеты");
                 chart(
                     ui,
                     "Пинг",
@@ -232,7 +235,7 @@ impl App {
                 if ui
                     .add_enabled(
                         !p.trial.is_some_and(|(_, _, t)| t.elapsed().as_secs() < 5),
-                        egui::Button::new("Тест отправки · 2 с до 1 Мбит/с"),
+                        egui::Button::new("Тест связи · 2 с до 8 Мбит/с"),
                     )
                     .clicked()
                 {
@@ -242,7 +245,7 @@ impl App {
                     }
                 }
                 if let Some(x) = v.measured {
-                    ui.label(format!("Доставлено {:.2} Мбит/с", x));
+                    ui.label(format!("Доставлено {:.2} Мбит/с · тест ограничен 8 Мбит/с", x));
                 } else if let Some(t) = elapsed {
                     ui.label(if t < 6 {
                         "Измерение…"
@@ -255,7 +258,7 @@ impl App {
             ui.small("Ожидание соединения…");
         }
         ui.collapsing("Маршруты и NAT", |ui| {
-            ui.small("* активный маршрут");
+            ui.small("* активный маршрут. NAT, зависящий от адреса, может мешать прямой связи. Знак ? означает, что прохождение UDP не подтверждено.");
             for line in &s.routes {
                 ui.monospace(line);
             }

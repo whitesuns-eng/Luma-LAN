@@ -7,7 +7,7 @@ pub(super) struct Guard {
     pub(super) arrivals:BTreeMap<u8,Instant>,
     drops:(u64,u64),
     second: BTreeMap<u8,usize>,
-    incidents: BTreeMap<u8,(Instant,bool)>,
+    pub(super) incidents: BTreeMap<u8,(Instant,bool)>,
     stalled: std::collections::BTreeSet<Lane>,
     pub(super) warm:BTreeMap<Lane,Instant>,
     pub(super) healthy: BTreeMap<Lane,Instant>,
@@ -145,8 +145,9 @@ impl Board{
             if let (Some(i),Some(&j))=(current,self.guard.spare.get(&id)){
                 let p=self.lanes.get(&(id,i))?;
                 let alt=&self.lanes[&(id,j)];
-                let unstable=p.h.jitter>=20. || p.h.loss>=4.;
-                if unstable && alt.h.score(0).saturating_add(25)<p.h.score(0)
+                let unstable=p.h.jitter>=14. || p.h.loss>=2.5 || p.tx.capacity()<96;
+                if !alt.h.ready || Self::stale(alt) || alt.tx.is_closed() || alt.tx.capacity()<96{return self.pick(id,smart);}
+                if unstable && alt.h.score(0).saturating_add(18)<p.h.score(0)
                     && self.guard.healthy.get(&(id,j)).is_some_and(|t|t.elapsed()>=Duration::from_millis(100)){
                     return Some(j);
                 }

@@ -13,6 +13,7 @@ fn apply(r:&Router,s:&Snapshot,token:[u8;32])->Res<()>{
     let id=s.members.iter().find(|(_,e)|e.token==token).map(|(&id,_)|id).ok_or("Missing member")?;
     let mut b=r.board.lock().unwrap();
     if id==0 || id==255 || (b.member!=0 && id!=b.member) {
+        if (1..=254).contains(&id){r.view.lock().unwrap().reassign=Some(id);}
         return Err("Address conflict".into());
     }
     b.member=id;
@@ -36,6 +37,7 @@ fn elected(b:&Board)->bool{
     b.member>0 && !b.selected.keys().any(|&id|id<b.member&&!b.silent(id))
 }
 async fn answer(c:Connection,r:Router,db:Arc<Mutex<Registry>>,k:[u8;32])->Res<()>{
+    if !db.lock().unwrap().admit(c.remote_id()){return Err("Rate limited".into())}
     let Envelope{hello:h,command,..}=verified(&read(&c,&r).await?)?;
     if !h.entry.keys.values().any(|&x|x==c.remote_id()){return Err("Endpoint mismatch".into())}
     let bytes={
@@ -80,9 +82,14 @@ async fn directory(r:Router,k:[u8;32],j:Arc<Join>,creator:bool){
         let hello=Hello{proof:proof(&k),preferred:if my!=0{my}else if creator{1}else{j.preferred},
             entry:Entry{token,name:j.nick.clone(),keys:routes.iter().map(|(&i,(ep,_))|(i,ep.id())).collect()}};
         let command=r.view.lock().unwrap().command.clone();
+        if leader.is_some() && r.view.lock().unwrap().yield_to_peer {
+            listeners.abort_all();leader=None;misses=0;
+            r.view.lock().unwrap().yield_to_peer=false;
+            sleep(Duration::from_secs(2)).await;continue
+        }
         if let Some(db)=&leader {
             let state={let mut d=db.lock().unwrap();let mut reply=d.process(hello,&k,command.as_ref()).ok();if let Some(s)=&mut reply {if let Some((&id,_))=s.members.iter().find(|(_,e)|e.token==token){d.snapshot.leader=id;s.leader=id;}}reply};
-            if let Some(state)=state {let _=apply(&r,&state,token);
+            if let Some(state)=state {snapshot=state.clone();let _=apply(&r,&state,token);
                 if !state.denied.is_empty(){listeners.abort_all();leader=None;}
             }
             sleep(Duration::from_secs(1)).await;
@@ -103,12 +110,12 @@ async fn directory(r:Router,k:[u8;32],j:Arc<Join>,creator:bool){
                 if apply(&r,&state,token).is_ok(){
                     snapshot=state;misses=0;found=true;break
                 }
-                r.view.lock().unwrap().note="Конфликт IP. Переподключись к сети.".into();
+                r.view.lock().unwrap().note="Конфликт IP · меняем адрес…".into();
                 found=true;break
             }
         }
         attempts.abort_all();
-        if found {sleep(Duration::from_secs(5)).await;continue}
+        if found {let eco=r.opts.lock().unwrap().eco;sleep(Duration::from_secs(if eco{10}else{5})).await;continue}
         if r.servers.directory.is_some(){
             let mut s=r.view.lock().unwrap();
             s.note="Координатор VPS недоступен · повтор подключения".into();

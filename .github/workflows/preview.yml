@@ -2,7 +2,7 @@ name: Windows preview
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'preview/1.5-admin']
+    branches: [main, 'preview/1.6']
     paths: ['src/**','Cargo.toml','Cargo.lock','.github/workflows/preview.yml']
 permissions:
   contents: read
@@ -74,7 +74,7 @@ jobs:
           umask 077
           openssl genpkey -algorithm ED25519 -out "$RUNNER_TEMP/smoke.pem"
           export TEST_SIGNING_PUBLIC=$(openssl pkey -in "$RUNNER_TEMP/smoke.pem" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n\r')
-          file=LumaLAN-1.5.0-windows-x64.exe
+          file=LumaLAN-1.6.0-windows-x64.exe
           hash=$(sha256sum scan/LumaLAN.exe | cut -d' ' -f1)
           printf '%s\nsha256:%s' "$file" "$hash" > signature-input
           openssl pkeyutl -sign -inkey "$RUNNER_TEMP/smoke.pem" -rawin -in signature-input -out smoke.sig
@@ -84,11 +84,11 @@ jobs:
         run: |
           Copy-Item driver/wintun/LICENSE.txt scan/Wintun-LICENSE.txt
           Copy-Item README.md scan/
-          Compress-Archive scan/* LumaLAN-1.5.0-windows-x64.zip
-          Get-FileHash LumaLAN-1.5.0-windows-x64.zip | Format-List
+          Compress-Archive scan/* LumaLAN-1.6.0-windows-x64.zip
+          Get-FileHash LumaLAN-1.6.0-windows-x64.zip | Format-List
       - uses: actions/upload-artifact@v4
         with:
-          name: LumaLAN-1.5.0
-          path: LumaLAN-1.5.0-windows-x64.zip
+          name: LumaLAN-1.6.0
+          path: LumaLAN-1.6.0-windows-x64.zip
           compression-level: 0
           retention-days: 30
