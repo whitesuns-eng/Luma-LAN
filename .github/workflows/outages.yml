@@ -1,0 +1,40 @@
+name: Compare five-second outages
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/outages.yml', '.github/bench/outages.rs']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.2.0','1.2.1']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: v${{ matrix.version }}
+          path: candidate
+          persist-credentials: false
+      - name: Compare routing using virtual time
+        working-directory: candidate
+        shell: pwsh
+        run: |
+          git rev-parse HEAD
+          $path='src/network.rs'
+          $source=Get-Content -Raw $path
+          if (!$source.Contains('use std::time::Instant;')) { throw 'Clock import missing' }
+          Set-Content $path ($source.Replace('use std::time::Instant;', 'use tokio::time::Instant;'))
+          Add-Content src/guard.rs ("`n" + (Get-Content -Raw ../.github/bench/outages.rs))
+          Add-Content Cargo.toml '
+          [dev-dependencies]
+          tokio={version="1",features=["test-util"]}'
+          cargo test --locked repeated_five_second_loss -- --nocapture | Tee-Object bench.log
+          if ($LASTEXITCODE -or !(Select-String -Quiet -Path bench.log -Pattern '1 passed')) { throw 'Comparison failed' }
