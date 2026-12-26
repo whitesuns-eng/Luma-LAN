@@ -126,21 +126,85 @@ async fn lookup(client:&reqwest::Client,pages:&str,api:&str,current:&str)->Resul
         })
     }
 }
+pub fn mirror_url(input:&str)->Option<String>{
+    let u=reqwest::Url::parse(input.trim()).ok()?;
+    if u.scheme()!="https"||!u.username().is_empty()||u.password().is_some()||u.query().is_some()||u.fragment().is_some()||u.host().is_none(){return None}
+    Some(u.as_str().trim_end_matches('/').to_owned())
+}
+async fn resume(c:&reqwest::Client,url:&str,size:usize,progress:&Progress)->Result<Vec<u8>,Failure>{
+    let mut bytes=Vec::with_capacity(size);
+    for attempt in 0..4 {
+        if attempt>0{tokio::time::sleep(Duration::from_millis(300<<attempt)).await;}
+        let offset=bytes.len();
+        let mut req=c.get(url);
+        if offset>0{req=req.header("Range",format!("bytes={offset}-"));}
+        let Ok(mut r)=req.send().await else{continue};
+        match r.status().as_u16(){
+            200=>bytes.clear(),
+            206 if offset>0=>{
+                let expected=format!("bytes {offset}-{}/{}",size-1,size);
+                if r.headers().get("content-range").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){
+                    return Err("Сервер вернул неверный диапазон".into())
+                }
+            }
+            500..=599 if attempt<3=>continue,
+            status=>return Err(http_error("Обновление",status,r.headers(),crate::policy::now()))
+        }
+        progress.store(1+(bytes.len()*100/size) as u8,ProgressOrder::Relaxed);
+        while let Ok(Some(chunk))=r.chunk().await{
+            if chunk.len()>size-bytes.len(){return Err("Размер обновления превышен".into())}
+            bytes.extend_from_slice(&chunk);
+            progress.store(1+(bytes.len()*100/size) as u8,ProgressOrder::Relaxed);
+        }
+        if bytes.len()==size{return Ok(bytes)}
+    }
+    Err(Failure{message:"Загрузка прервана после трёх повторов".into(),retry:120})
+}
+async fn package(c:&reqwest::Client,version:String,a:Asset,url:&str,progress:&Progress)->Result<Package,Failure>{
+    let digest=a.digest.ok_or("Нет SHA-256")?;
+    let public=option_env!("LUMA_SIGNING_PUBLIC_KEY").unwrap_or("");
+    if public.is_empty(){return Err("Для этой сборки нет ключа издателя. Автоустановка отключена".into())}
+    let signature=fetch(c,&format!("{url}.sig"),64,"Подпись",None).await?;
+    let data=resume(c,url,a.size,progress).await?;
+    validate(&data,&digest)?;
+    verify_update(public,&version,&data,&signature)?;
+    Ok(Package{version,data,digest})
+}
+async fn mirror_package(c:&reqwest::Client,base:&str,current:&str,progress:&Progress)->Result<Option<Package>,Failure>{
+    let Some((v,a))=source(c,&format!("{base}/version.json"),"VPS",current).await? else{return Ok(None)};
+    let url=format!("{base}/{}",a.name);
+    package(c,v,a,&url,progress).await.map(Some)
+}
+async fn configured(progress:Progress,mirror:String,repair:bool)->Result<Option<Package>,Failure>{
+    let current=if repair{"0.0.0"}else{VERSION};
+    let normal=check(current,progress.clone()).await;
+    let result=match (normal,mirror_url(&mirror)){
+        (Ok(Some(p)),_)=>Some(p),
+        (other,Some(base))=>{
+            progress.store(0,ProgressOrder::Relaxed);
+            let c=client()?;
+            match mirror_package(&c,&base,current,&progress).await{
+                Ok(Some(p))=>Some(p),
+                Ok(None)=>other?,
+                Err(e)=>match other{
+                    Err(f)=>return Err(Failure{message:format!("{} · VPS: {}",f.message,e.message),retry:f.retry}),
+                    Ok(v)=>v,
+                }
+            }
+        }
+        (other,None)=>other?
+    };
+    if result.as_ref().is_some_and(|p|version(&p.version)<version(VERSION)){return Err("Откат на старый релиз запрещён".into())}
+    Ok(result)
+}
 async fn check(current:&str,progress:Progress)->Result<Option<Package>,Failure>{
     check_using(current,progress,API).await
 }
 async fn check_using(current:&str,progress:Progress,api:&str)->Result<Option<Package>,Failure>{
     let client=client()?;
     let Some((version,a))=lookup(&client,PAGES,api,current).await? else{return Ok(None)};
-    let digest=a.digest.ok_or("Нет SHA-256")?;
-    let public=option_env!("LUMA_SIGNING_PUBLIC_KEY").unwrap_or("");
-    if public.is_empty(){return Err("Для этой сборки нет ключа издателя. Автоустановка отключена".into())}
-    let signature=fetch(&client,&format!("{}.sig",a.browser_download_url),64,"Подпись",None).await?;
-    let data=fetch(&client,&a.browser_download_url,a.size,"Обновление",Some(&progress)).await?;
-    if data.len()!=a.size{return Err("Неполная загрузка".into())}
-    validate(&data,&digest)?;
-    verify_update(public,&version,&data,&signature)?;
-    Ok(Some(Package{version,data,digest}))
+    let url=a.browser_download_url.clone();
+    package(&client,version,a,&url,&progress).await.map(Some)
 }
 
 // MoveFileW never replaces an existing destination. No shell, installer or elevated child.
@@ -154,6 +218,9 @@ fn move_new(from:&Path,to:&Path)->io::Result<()>{
     if unsafe{MoveFileW(from.as_ptr(),to.as_ptr())}==0 {Err(io::Error::last_os_error())}else{Ok(())}
 }
 fn install(exe:&Path,p:&Package)->ResultT<PathBuf>{
+    swap_checked(exe,p,|path|fs::read(path).is_ok_and(|v|validate(&v,&p.digest).is_ok()))
+}
+fn swap_checked(exe:&Path,p:&Package,verify:impl FnOnce(&Path)->bool)->ResultT<PathBuf>{
     validate(&p.data,&p.digest)?;
     let id=device::code();
     let staging=exe.with_file_name(format!(".luma-{id}.tmp"));
@@ -173,6 +240,12 @@ fn install(exe:&Path,p:&Package)->ResultT<PathBuf>{
             move_new(&backup,exe).map_err(|_|"Восстанови файл LumaLAN-*.bak в папке приложения")?;
             return Err("Обновление отменено, предыдущая версия сохранена");
         }
+        if !verify(exe){
+            drop(reader);
+            if exe.exists(){move_new(exe,&staging).map_err(|_|"Не удалось убрать повреждённое обновление")?;}
+            move_new(&backup,exe).map_err(|_|"Восстанови файл LumaLAN-*.bak")?;
+            return Err("Проверка после установки не пройдена. Возвращена предыдущая версия")
+        }
         Ok(())
     })();
     if result.is_err(){let _=fs::remove_file(&staging);}
@@ -181,6 +254,7 @@ fn install(exe:&Path,p:&Package)->ResultT<PathBuf>{
 
 #[derive(Default)]
 pub struct Updater{
+    pub mirror:String,
     next:Option<Instant>,
     progress:Progress,
     rx:Option<mpsc::Receiver<Result<Option<Package>,Failure>>>,
@@ -188,7 +262,12 @@ pub struct Updater{
     note:String,
 }
 impl Updater{
-    fn start(&mut self){
+    pub fn status(&self)->&str{&self.note}
+    pub fn repair(&mut self){
+        if self.rx.is_none(){self.ready=None;self.start(true);}
+    }
+    fn start(&mut self,repair:bool){
+        let mirror=self.mirror.clone();
         if self.rx.is_some(){return}
         let (tx,rx)=mpsc::channel();
         self.rx=Some(rx);
@@ -198,7 +277,7 @@ impl Updater{
         self.note="Проверяю обновления…".into();
         std::thread::spawn(move||{
             let result=tokio::runtime::Builder::new_current_thread().enable_all().build()
-                .map_err(|_|Failure::from("Ошибка запуска проверки")).and_then(|rt|rt.block_on(check(VERSION,progress)));
+                .map_err(|_|Failure::from("Ошибка запуска проверки")).and_then(|rt|rt.block_on(configured(progress,mirror,repair)));
             let _=tx.send(result);
         });
     }
@@ -221,7 +300,7 @@ impl Updater{
     }
     pub fn tick(&mut self,disabled:bool){
         self.receive();
-        if !disabled && self.ready.is_none() && self.next.is_none_or(|t|t<=Instant::now()){self.start();}
+        if !disabled && self.ready.is_none() && self.next.is_none_or(|t|t<=Instant::now()){self.start(false);}
     }
     pub fn ui(&mut self,ui:&mut egui::Ui,disabled:&mut bool)->bool{
         ui.strong("Обновления");
@@ -237,7 +316,7 @@ impl Updater{
                 self.ready=None;self.note="Установка отложена".into();
                 self.next=Some(Instant::now()+Duration::from_secs(365*86400));
             }
-        }else if ui.add_enabled(self.rx.is_none(),egui::Button::new("Проверить и скачать")).clicked(){self.start();}
+        }else if ui.add_enabled(self.rx.is_none(),egui::Button::new("Проверить и скачать")).clicked(){self.start(false);}
         let n=self.progress.load(ProgressOrder::Relaxed);
         if self.rx.is_some() && n>0 {
             ui.add(egui::ProgressBar::new((n-1) as f32/100.0).text(format!("Загрузка {}%",n-1)));
@@ -269,6 +348,29 @@ impl Updater{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[tokio::test]
+    async fn interrupted_range(){
+        use std::io::Read;
+        assert!(mirror_url("http://server.test").is_none());
+        assert!(mirror_url("https://a:b@server.test").is_none());
+        assert_eq!(mirror_url("https://server.test/luma/").unwrap(),"https://server.test/luma");
+        let socket=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url=format!("http://{}/",socket.local_addr().unwrap());
+        let job=std::thread::spawn(move||{
+            for i in 0..2{
+                let (mut stream,_)=socket.accept().unwrap();
+                let mut buf=[0;4096];let n=stream.read(&mut buf).unwrap();
+                if i==0{stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nabcd").unwrap();}
+                else{
+                    assert!(String::from_utf8_lossy(&buf[..n]).to_lowercase().contains("range: bytes=4-"));
+                    stream.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-7/8\r\nContent-Length: 4\r\nConnection: close\r\n\r\nefgh").unwrap();
+                }
+            }
+        });
+        let c=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+        assert_eq!(resume(&c,&url,8,&Progress::default()).await.unwrap(),b"abcdefgh");
+        job.join().unwrap();
+    }
     fn mock(reply:String)->String{
         use std::io::Read;
         let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -362,6 +464,8 @@ mod tests{
         assert!(install(&exe,&package).is_err());
         assert_eq!(fs::read(&exe).unwrap(),b"previous");
         package.digest=hash(&package.data);
+        assert!(swap_checked(&exe,&package,|_|false).is_err());
+        assert_eq!(fs::read(&exe).unwrap(),b"previous");
         let old=install(&exe,&package).unwrap();
         assert_eq!(fs::read(&old).unwrap(),b"previous");
         assert_eq!(fs::read(&exe).unwrap(),package.data);

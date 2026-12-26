@@ -527,7 +527,9 @@ impl Router {
         };
         if self.hub && via==0 && dst!=255 {
             if let Some((proto,source,service))=flow(&d){
-                let track={let s=self.view.lock().unwrap();s.policy.ports_for(s.devices.get(&my)).contains(&service)};
+                let track={let s=self.view.lock().unwrap();
+                    !s.policy.ports_for(s.devices.get(&dst)).is_empty() &&
+                    (s.policy.ports_for(s.devices.get(&my)).is_empty()||s.policy.ports_for(s.devices.get(&my)).contains(&service))};
                 if track{
                     let mut flows=self.replies.lock().unwrap();
                     if flows.len()>=2048 {flows.retain(|_,t|t.elapsed().as_secs()<120);}
@@ -539,7 +541,7 @@ impl Router {
             let mut s=self.view.lock().unwrap();
             let reply=||dst==my && flow(&d).is_some_and(|(proto,remote,local)|{
                 let h=(d[0] as usize&15)*4;
-                s.policy.ports_for(s.devices.get(&my)).contains(&remote) && (proto!=6||d[h+13]&16!=0) &&
+                (s.policy.ports_for(s.devices.get(&my)).is_empty()||s.policy.ports_for(s.devices.get(&my)).contains(&remote)) && (proto!=6||d[h+13]&16!=0) &&
                     self.replies.lock().unwrap().get(&(via,proto,remote,local)).is_some_and(|t|t.elapsed().as_secs()<120)
             });
             let reject=!s.blocked.is_empty() || (!s.devices.is_empty() && !s.devices.contains_key(&via)) ||
@@ -967,10 +969,10 @@ async fn pump(
         if data.len()<5{continue}
         let num=u32::from_be_bytes(data[1..5].try_into()?);
         match data[0]{
-        16 if data.len()==13 && r.hub && r.servers.directory.is_none()=>{
+        16 if data.len()==37 && r.hub && r.servers.directory.is_none()=>{
             let mut s=r.view.lock().unwrap();
-            let rev=u64::from_be_bytes(data[5..13].try_into()?);
-            if s.my==s.coordinator && id<s.my && s.devices.contains_key(&id) && rev==s.policy.rev && data[1..5]==*b"LL16"{
+            let same=data[5..]==s.policy.same_rules_tag();
+            if s.my==s.coordinator && id<s.my && s.devices.contains_key(&id) && same && data[1..5]==*b"LL16"{
                 s.yield_to_peer=true;
             }
         }
@@ -1047,8 +1049,8 @@ async fn pump(
         }
         ping=ping.wrapping_add(1);probes.push_back((ping,false));if probes.len()>62{probes.pop_front();}
         if ping%10==0 && i==0 && r.hub && r.servers.directory.is_none(){
-            let rev={let s=r.view.lock().unwrap();(s.my>0&&s.my==s.coordinator).then_some(s.policy.rev)};
-            if let Some(rev)=rev{let mut msg=b"\x10LL16".to_vec();msg.extend(rev.to_be_bytes());emit(c,r,msg)?;}
+            let rev={let s=r.view.lock().unwrap();(s.my>0&&s.my==s.coordinator).then(||s.policy.same_rules_tag())};
+            if let Some(rev)=rev{let mut msg=b"\x10LL16".to_vec();msg.extend(rev);emit(c,r,msg)?;}
         }
         if !compact && (ping<=3 || ping%60==0){emit(c,r,b"\x0bLL15".to_vec())?;}
         let combine=compact && ping%(if h.idle{4}else{2})==0 && r.board.lock().unwrap().warming(id,i);
@@ -1528,4 +1530,7 @@ fn isolated_guests_and_udp_replies(){
     r.route(pkt(2,1,50000,25565),0);
     r.route(pkt(1,2,25565,50000),1);assert!(rx.try_recv().is_ok());
     r.route(pkt(1,2,25565,50001),1);assert!(rx.try_recv().is_err());
+    r.view.lock().unwrap().policy.access.insert("owner".into(),[7777].into_iter().collect());
+    r.route(pkt(1,2,50000,25565),1);assert!(rx.try_recv().is_err());
+    r.route(pkt(1,2,50000,7777),1);assert!(rx.try_recv().is_ok());
 }

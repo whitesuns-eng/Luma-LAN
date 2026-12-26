@@ -46,6 +46,10 @@ impl Policy{
         while self.audit.len()>32 {self.audit.remove(0);}
         self.rev+=1;
     }
+    pub fn same_rules_tag(&self)->[u8;32]{
+        let rules=(&self.owner,&self.admins,&self.allowed,&self.banned,&self.kicked,&self.approval,&self.isolated,&self.ports,&self.access,&self.tickets,self.rev);
+        *blake3::hash(&serde_json::to_vec(&rules).unwrap()).as_bytes()
+    }
     pub fn manager(&self,id:&str)->bool{!id.is_empty()&&(id==self.owner||self.admins.contains(id))}
     pub fn denied(&self,id:&str)->bool{self.banned.contains_key(id)||self.kicked.get(id).is_some_and(|&until|until>now())}
     pub fn permits(&self,id:&str)->bool{!self.denied(id)&&(!self.approval||self.manager(id)||self.allowed.contains(id))}

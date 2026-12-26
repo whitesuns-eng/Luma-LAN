@@ -53,6 +53,7 @@ struct Room {
 struct Settings {
     #[serde(default)]
     updates_disabled: bool,
+    #[serde(default)] mirror:String,
     #[serde(default)]
     advanced: advanced::Options,
     rooms: Vec<Room>,
@@ -71,7 +72,7 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            updates_disabled:false,
+            updates_disabled:false,mirror:String::new(),
             rooms: vec![],
             advanced: Default::default(),
             index: 0,
@@ -294,10 +295,10 @@ impl App {
                 || old.name != self.room.name
                 || old.host != self.room.host
             {
-                self.room.history.clear();
+                self.room.seen.clear();self.room.history.clear();
                 self.room.preferred = 0;
             }
-            if old.name!=self.room.name {self.room.policy=Default::default();self.room.aliases.clear();}
+            if old.name!=self.room.name {self.room.ticket.clear();self.room.policy=Default::default();self.room.aliases.clear();}
             if old.password!=self.room.password && !old.policy.owner.is_empty(){
                 self.room.host=old.policy.owner==manage::fingerprint(old);
             }
@@ -780,6 +781,7 @@ fn field(ui: &mut egui::Ui, title: &str, v: &mut String, n: usize, hide: bool) {
 impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { self.updates.finish(); }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.updates.mirror.clone_from(&self.prefs.mirror);
         self.updates.tick(self.prefs.updates_disabled);
         let idle=ctx.input(|i|!i.focused)&&self.hud.is_none();
         ctx.request_repaint_after(Duration::from_millis(if idle{1000}else{300}));

@@ -77,6 +77,18 @@ impl App {
         states: &BTreeMap<usize, Status>,
         dirty: &mut bool,
     ) {
+        ui.collapsing("Обновления · зеркало и восстановление",|ui|{
+            ui.small("HTTPS-адрес папки на твоём VPS. Без логина и пароля. Оставь пустым для GitHub.");
+            *dirty|=ui.add(egui::TextEdit::singleline(&mut self.prefs.mirror).char_limit(512).hint_text("https://example.org/luma")).changed();
+            if !self.prefs.mirror.trim().is_empty() && updater::mirror_url(&self.prefs.mirror).is_none(){
+                ui.colored_label(RED,"Неверный HTTPS-адрес · зеркало отключено");
+            }
+            ui.small("Заново скачать стабильный EXE с проверкой подписи. Установка при выходе через трей. Профиль и драйвер сохраняются.");
+            if ui.button("Восстановить приложение").clicked(){
+                self.updates.mirror.clone_from(&self.prefs.mirror);self.updates.repair();
+            }
+            ui.small(self.updates.status());
+        });
         let o = &mut self.prefs.advanced;
         let mut changed=false;
         changed |= ui

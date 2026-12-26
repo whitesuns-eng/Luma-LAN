@@ -82,9 +82,10 @@ async fn directory(r:Router,k:[u8;32],j:Arc<Join>,creator:bool){
         let hello=Hello{proof:proof(&k),preferred:if my!=0{my}else if creator{1}else{j.preferred},
             entry:Entry{token,name:j.nick.clone(),keys:routes.iter().map(|(&i,(ep,_))|(i,ep.id())).collect()}};
         let command=r.view.lock().unwrap().command.clone();
-        if leader.is_some() && r.view.lock().unwrap().yield_to_peer {
+        let step_down={let mut s=r.view.lock().unwrap();std::mem::take(&mut s.yield_to_peer)};
+        if leader.is_some() && step_down {
             listeners.abort_all();leader=None;misses=0;
-            r.view.lock().unwrap().yield_to_peer=false;
+
             sleep(Duration::from_secs(2)).await;continue
         }
         if let Some(db)=&leader {

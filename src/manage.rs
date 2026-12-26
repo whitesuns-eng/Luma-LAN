@@ -191,5 +191,6 @@ mod tests{
     fn invite_omits_password(){
         let a=Room{name:"Сеть".into(),password:"pass".into(),..Default::default()};
         let mut b=Room::default();import(&link(&a),&mut b).unwrap();assert_eq!(a.name,b.name);assert!(b.password.is_empty());
+        let code="a".repeat(64);import(&format!("{}#{code}",link(&a)),&mut b).unwrap();assert_eq!(b.ticket,code);
     }
 }
