@@ -30,6 +30,9 @@ mod outage_bench {
                 let (mut lost,mut streak,mut worst,mut extra,mut total)=(0,0,0,0,0);
                 let mut recovery=vec![];
                 let mut broken=0;
+                let mut injected=[0;4];
+                let mut affected=[0;4];
+                let mut first_after=[None;4];
                 let start=Instant::now();
                 for t in (0u64..600000).step_by(5) {
                     if t>0 {tokio::time::advance(Duration::from_millis(5)).await;}
@@ -61,6 +64,16 @@ mod outage_bench {
                         }
                     }
                     if copies>1 {extra+=1;}
+                    if mode!="control" {
+                        for (idx,&s) in starts.iter().enumerate(){
+                            if t>=s && t<s+5000 {
+                                assert!(blocked(broken));
+                                injected[idx]+=1;
+                                if !ok {affected[idx]+=1;}
+                            }
+                            if t>=s+5000 && ok && first_after[idx].is_none(){first_after[idx]=Some(t-s-5000);}
+                        }
+                    }
                     if ok {
                         if streak>0 {recovery.push((t,streak*20));}
                         streak=0;
@@ -68,10 +81,16 @@ mod outage_bench {
                 }
                 assert_eq!(start.elapsed().as_millis(),599995);
                 assert_eq!(total,30000);
-                println!("BENCH native={native} {} {} dup={} lost={}/{} worst_ms={} extra={} recovered_at_and_gap_ms={:?}",env!("CARGO_PKG_VERSION"),mode,duplicate,lost,total,worst*20,extra,recovery);
+                println!("BENCH native={native} {} {} dup={} lost={}/{} worst_ms={} extra={} affected={affected:?} after_ms={first_after:?} gaps={:?}",env!("CARGO_PKG_VERSION"),mode,duplicate,lost,total,worst*20,extra,recovery);
                 if mode=="control"{assert_eq!(lost,0);}
                 if mode=="all"{assert!(lost>=1000);}
-                if mode!="control"{assert_eq!(recovery.len(),4);}
+                if mode!="control"{
+                    assert_eq!(injected,[250;4]);
+                    assert!(first_after.iter().all(Option::is_some));
+                    assert_eq!(streak,0);
+                    if mode=="all"{assert_eq!(recovery.len(),4);assert_eq!(affected,[250;4]);}
+                    if mode=="primary"{assert!(worst<=140);assert!(lost<=24);}
+                }
             }
             }
         }
