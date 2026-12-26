@@ -125,11 +125,11 @@ impl Board {
         let current=self.selected.get(&id).copied();
         let primary=current.and_then(|i|self.lanes.get(&(id,i)).map(|p|(i,p)));
         let preferred=primary.filter(|(_,p)| p.h.ready&&!Self::stale(p)&&!p.tx.is_closed()&&p.tx.capacity()>=64);
-        let chosen=preferred.or_else(||{
-            let alt=self.backups(id,current.unwrap_or(usize::MAX))[0]?;
-            Some((alt,&self.lanes[&(id,alt)]))
-        }).or(primary);
-        let Some((i,path))=chosen else {return false;};
+        let chosen=preferred.map(|(i,_)|i)
+            .or_else(||self.backups(id,current.unwrap_or(usize::MAX))[0])
+            .or(current);
+        let Some(i)=chosen else {return false;};
+        let Some(path)=self.lanes.get(&(id,i)) else {return false;};
         let age = path.ack.elapsed().as_millis();
         let deadline=30+(path.h.jitter as u128).min(25);
         let risk = age >= deadline || path.h.loss >= 3. || path.h.jitter >= 20.;

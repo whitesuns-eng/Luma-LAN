@@ -1,4 +1,4 @@
-name: Compare five-second outages
+name: Compare 1.3 and 1.4 five-second outages
 on:
   workflow_dispatch:
   push:
