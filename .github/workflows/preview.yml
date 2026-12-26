@@ -67,6 +67,19 @@ jobs:
           $env:LUMA_SWAP_TEST='disposable'
           & ./swap-test.exe --exact updater::tests::running_image_swap --ignored --nocapture | Tee-Object swap.log
           if ($LASTEXITCODE -or !(Select-String -Quiet -Path swap.log -Pattern '1 passed')) { throw 'Running image upgrade failed' }
+      - name: Verify the built EXE signature using a disposable test key
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          openssl genpkey -algorithm ED25519 -out "$RUNNER_TEMP/smoke.pem"
+          export TEST_SIGNING_PUBLIC=$(openssl pkey -in "$RUNNER_TEMP/smoke.pem" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n\r')
+          file=LumaLAN-1.5.0-windows-x64.exe
+          hash=$(sha256sum scan/LumaLAN.exe | cut -d' ' -f1)
+          printf '%s\nsha256:%s' "$file" "$hash" > signature-input
+          openssl pkeyutl -sign -inkey "$RUNNER_TEMP/smoke.pem" -rawin -in signature-input -out smoke.sig
+          cargo test --frozen --release -- updater::tests::verify_release_fixture --exact --ignored --nocapture | tee signature.log
+          grep -q '1 passed' signature.log
       - name: Package preview
         run: |
           Copy-Item driver/wintun/LICENSE.txt scan/Wintun-LICENSE.txt

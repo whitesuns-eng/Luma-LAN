@@ -61,11 +61,14 @@ pub struct Status {
     pub roster: Vec<(u8, String)>,
 }
 type View = Arc<Mutex<Status>>;
-fn port_allowed(d:&[u8],ports:&std::collections::BTreeSet<u16>)->bool{
-    if ports.is_empty(){return true}
-    if d.len()<20 || !matches!(d[9],6|17) || d[6]&0x3f!=0 || d[7]!=0{return false}
+fn flow(d:&[u8])->Option<(u8,u16,u16)>{
+    if d.len()<20 || !matches!(d[9],6|17) || d[6]&0x3f!=0 || d[7]!=0{return None}
     let h=(d[0] as usize & 15)*4;
-    h>=20 && d.len()>=h+(if d[9]==6{20}else{8}) && ports.contains(&u16::from_be_bytes([d[h+2],d[h+3]]))
+    if h<20||d.len()<h+(if d[9]==6{20}else{8}){return None}
+    Some((d[9],u16::from_be_bytes([d[h],d[h+1]]),u16::from_be_bytes([d[h+2],d[h+3]])))
+}
+fn port_allowed(d:&[u8],ports:&std::collections::BTreeSet<u16>)->bool{
+    ports.is_empty() || flow(d).is_some_and(|(_,_,port)|ports.contains(&port))
 }
 fn destination(d: &[u8], net: u8, source: u8) -> Option<u8> {
     if d.len() < 20
@@ -474,6 +477,7 @@ fn event(s: &mut Status, text: String) {
 }
 #[derive(Clone)]
 struct Router {
+    replies:Arc<Mutex<BTreeMap<(u8,u8,u16,u16),Instant>>>,
     seed:[u8;32],
     servers:Servers,
     hub:bool,
@@ -488,7 +492,7 @@ impl Router {
     fn new(host: bool, nick: String, v: View, inject: Port, opts: Arc<Mutex<Options>>) -> Self {
         Self {
             host,
-            seed:[0;32],servers:Servers::default(),hub:false,local:Default::default(),
+            replies:Default::default(),seed:[0;32],servers:Servers::default(),hub:false,local:Default::default(),
             view: v,
             board: Arc::new(Mutex::new(Board {
                 nick,
@@ -519,12 +523,26 @@ impl Router {
         let Some(dst) = destination(&d, net, source) else {
             return;
         };
+        if self.hub && via==0 && dst!=255 && !self.view.lock().unwrap().policy.ports.is_empty(){
+            if let Some((proto,source,service))=flow(&d){
+                if self.view.lock().unwrap().policy.ports.contains(&service){
+                    let mut flows=self.replies.lock().unwrap();
+                    if flows.len()>=2048 {flows.retain(|_,t|t.elapsed().as_secs()<120);}
+                    if flows.len()<2048{flows.insert((dst,proto,service,source),Instant::now());}
+                }
+            }
+        }
         if self.hub && via!=0 {
             let mut s=self.view.lock().unwrap();
+            let reply=||dst==my && flow(&d).is_some_and(|(proto,remote,local)|{
+                let h=(d[0] as usize&15)*4;
+                s.policy.ports.contains(&remote) && (proto!=6||d[h+13]&16!=0) &&
+                    self.replies.lock().unwrap().get(&(via,proto,remote,local)).is_some_and(|t|t.elapsed().as_secs()<120)
+            });
             let reject=!s.blocked.is_empty() || (!s.devices.is_empty() && !s.devices.contains_key(&via)) ||
                 (s.policy.isolated && !s.devices.get(&via).is_some_and(|id|s.policy.manager(id))
                     && !s.devices.get(&my).is_some_and(|id|s.policy.manager(id))) ||
-                !port_allowed(&d,&s.policy.ports);
+                (!port_allowed(&d,&s.policy.ports)&&!reply());
             if reject {s.filtered+=1;return;}
         }
         if dst==255 && via!=0 {
@@ -1462,4 +1480,26 @@ fn allowed_ports_and_fragment_filter(){
     assert!(port_allowed(&d,&ports));d[9]=6;assert!(port_allowed(&d,&ports));
     d[6]=32;assert!(!port_allowed(&d,&ports));d[6]=0;
     d[22..24].copy_from_slice(&445u16.to_be_bytes());assert!(!port_allowed(&d,&ports));
+}
+
+#[test]
+fn isolated_guests_and_udp_replies(){
+    let (tx,mut rx)=mpsc::channel(10);
+    let mut r=Router::new(false,"test".into(),Arc::new(Mutex::new(Status{my:2,subnet:9,..Default::default()})),tx,Default::default());
+    r.hub=true;
+    {
+        let mut s=r.view.lock().unwrap();
+        s.devices=BTreeMap::from([(1,"owner".into()),(2,"guest".into()),(3,"other".into())]);
+        s.policy.owner="owner".into();s.policy.isolated=true;s.policy.ports.insert(25565);
+    }
+    let pkt=|from:u8,to:u8,sp:u16,dp:u16|{
+        let mut d=vec![0u8;32];d[0]=0x45;d[3]=32;d[9]=17;
+        d[12..20].copy_from_slice(&[10,186,9,from,10,186,9,to]);
+        d[20..22].copy_from_slice(&sp.to_be_bytes());d[22..24].copy_from_slice(&dp.to_be_bytes());d
+    };
+    r.route(pkt(3,2,50000,25565),3);assert!(rx.try_recv().is_err());
+    r.route(pkt(1,2,25565,50000),1);assert!(rx.try_recv().is_err());
+    r.route(pkt(2,1,50000,25565),0);
+    r.route(pkt(1,2,25565,50000),1);assert!(rx.try_recv().is_ok());
+    r.route(pkt(1,2,25565,50001),1);assert!(rx.try_recv().is_err());
 }

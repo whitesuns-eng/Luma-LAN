@@ -1,4 +1,4 @@
-name: Compare 1.4 and 1.5 outages and traffic
+name: Compare 1.4 and 1.5 with device checks and return traffic filtering
 on:
   workflow_dispatch:
   push:

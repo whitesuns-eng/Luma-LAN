@@ -110,3 +110,9 @@ Luma keeps the route for up to six seconds during a shared interruption. During 
 Idle lanes reduce heartbeat frequency after three quiet seconds. Compatible peers can attach a probe to game traffic, merge loss measurements with standby checks and send shorter checks between full-size probes. Older peers keep the original frame formats.
 
 Advanced shows per-network session totals in MiB. Counters include Luma datagrams and successful application stream reads and writes. FEC, fragmentation and duplicate game data count as data. Control includes diagnostic probes, roster traffic and embedded heartbeat bytes. These figures exclude IP, UDP, QUIC and relay framing, transport handshakes and retransmissions.
+
+### Publisher setup
+
+Before a stable release, set the Actions variable LUMA_SIGNING_PUBLIC_KEY to the raw Ed25519 public key (64 lowercase hexadecimal characters). Configure LUMA_SIGNING_KEY as a GitHub Actions secret containing its PEM private key. Never paste the private key in chat or commit it. The manual release workflow only signs on main, verifies the key pair, and publishes the 64-byte .exe.sig alongside the Windows EXE. The signature covers the filename, an LF and the lowercase sha256: digest. This is separate from Windows Authenticode. Preview test keys are discarded.
+
+Inbound lists allow TCP/UDP service ports and matching reply tuples for 120 seconds. With filtering enabled, fragments and other IP protocols are dropped. Tests use synthetic traffic and loopback. Keep the operating system firewall enabled.

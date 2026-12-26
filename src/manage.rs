@@ -66,7 +66,7 @@ pub(super) fn controls(ui:&mut egui::Ui,p:&mut Panel,r:&mut Room,s:&Status,net:&
             ui.checkbox(&mut p.isolate,"Изолировать обычных участников друг от друга");
             ui.label("Входящие TCP и UDP · порты через запятую");
             ui.text_edit_singleline(&mut p.ports);
-            ui.small("Пусто — без фильтра. Список действует на всех, включая владельца. Укажи и порты ответов игры.");
+            ui.small("Пусто — без фильтра. Список действует на всех, включая владельца. Ответы на исходящие подключения разрешены 120 с.");
             if ui.button("Применить правила").clicked(){
                 if let Some(ports)=policy::parse_ports(&p.ports){op=Some(Op::Rules(p.approve,p.isolate,ports));}
                 else{p.message="До 128 портов в диапазоне 1–65535".into();}

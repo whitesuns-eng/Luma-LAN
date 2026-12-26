@@ -225,6 +225,15 @@ mod tests{
         assert!(verify_update("","1.5.0",b"payload",signed.as_ref()).is_err());
     }
     #[test]
+    #[ignore]
+    fn verify_release_fixture(){
+        let key=std::env::var("TEST_SIGNING_PUBLIC").unwrap();
+        let data=fs::read("scan/LumaLAN.exe").unwrap();
+        let signature=fs::read("smoke.sig").unwrap();
+        verify_update(&key,VERSION,&data,&signature).unwrap();
+        assert!(verify_update(&key,"99.0.0",&data,&signature).is_err());
+    }
+    #[test]
     fn stable_versions_only(){
         assert!(select(release(),"1.9.9").unwrap().is_some());
         assert!(select(release(),"1.10.0").unwrap().is_none());

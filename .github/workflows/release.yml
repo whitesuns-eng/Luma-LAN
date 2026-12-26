@@ -5,11 +5,8 @@ on:
       version:
         description: Release number matching Cargo.toml
         required: true
-        default: '1.2.2'
+        default: '1.5.0'
         type: string
-  push:
-    branches: [main]
-    paths: ['.github/releases/v1.2.2.sha256']
 permissions:
   contents: read
 jobs:
@@ -17,6 +14,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     env:
       VERSION: ${{ inputs.version }}
+      LUMA_SIGNING_PUBLIC_KEY: ${{ vars.LUMA_SIGNING_PUBLIC_KEY }}
     runs-on: windows-latest
     timeout-minutes: 35
     defaults:
@@ -28,6 +26,7 @@ jobs:
           persist-credentials: false
       - name: Inventory and clean build
         run: |
+          if ($env:LUMA_SIGNING_PUBLIC_KEY -cnotmatch '^[a-f0-9]{64}$') { throw 'Configure the Ed25519 public key before releasing' }
           $pkg=(cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
           if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$' -or $pkg.version -ne $env:VERSION) { throw 'Version mismatch' }
           git ls-files
@@ -91,13 +90,13 @@ jobs:
 
   publish:
     needs: windows
-    if: always() && github.ref == 'refs/heads/main' && (needs.windows.result == 'success' || (github.event_name == 'push' && needs.windows.result == 'skipped'))
+    if: github.ref == 'refs/heads/main' && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
       actions: read
     env:
-      VERSION: ${{ inputs.version || '1.2.2' }}
+      VERSION: ${{ inputs.version || '1.5.0' }}
     steps:
       - name: Fetch the tested package
         env:
@@ -105,17 +104,31 @@ jobs:
         run: |
           set -euo pipefail
           export GH_REPO="$GITHUB_REPOSITORY"
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            gh run download 51904535889 -n LumaLAN-1.2.2
-            echo "1b5f4562d9697d8aab996c2576d21f81fded674089fdcea27c02c1aa149f52a9  LumaLAN-1.2.2-windows-x64.zip" | sha256sum -c -
-          else
-            gh run download "$GITHUB_RUN_ID" -n windows
-          fi
+          gh run download "$GITHUB_RUN_ID" -n windows
           unzip -t "LumaLAN-$VERSION-windows-x64.zip"
           unzip -p "LumaLAN-$VERSION-windows-x64.zip" LumaLAN.exe > "LumaLAN-$VERSION-windows-x64.exe"
           test -s "LumaLAN-$VERSION-windows-x64.exe"
-          sha256sum LumaLAN-*.zip LumaLAN-*.exe > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+      - name: Sign version and Windows executable digest
+        env:
+          PRIVATE_PEM: ${{ secrets.LUMA_SIGNING_KEY }}
+          TRUSTED_PUBLIC_HEX: ${{ vars.LUMA_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          test -n "$PRIVATE_PEM"
+          printf '%s\n' "$PRIVATE_PEM" > "$key"
+          unset PRIVATE_PEM
+          openssl pkey -in "$key" -pubout -out signing.pub
+          actual=$(openssl pkey -pubin -in signing.pub -outform DER | xxd -p -c 100)
+          test "$actual" = "302a300506032b6570032100$TRUSTED_PUBLIC_HEX"
+          file="LumaLAN-$VERSION-windows-x64.exe"
+          hash=$(sha256sum "$file" | cut -d' ' -f1)
+          printf '%s\nsha256:%s' "$file" "$hash" > signature-input
+          openssl pkeyutl -sign -inkey "$key" -rawin -in signature-input -out "$file.sig"
+          openssl pkeyutl -verify -pubin -inkey signing.pub -rawin -in signature-input -sigfile "$file.sig"
+          sha256sum LumaLAN-*.zip "$file" "$file.sig" > SHA256SUMS.txt
       - name: Publish stable release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -128,22 +141,18 @@ jobs:
 
           For a first install or an upgrade from 1.1, quit Luma from the tray, extract the full ZIP and launch LumaLAN.exe. Keep wintun.dll beside it. The standalone EXE is for the built-in updater.
 
-          **New in 1.2.2** — This stable release includes the 1.5 preview features. Idle rooms use fewer probes. Compatible peers combine checks with game traffic. Settings → Advanced shows per-room transfer totals and control traffic.
+          **Room administration** — Upgrade all members and any private VPS together. Review membership requests, assign admins and set inbound port rules under Advanced. Invitations omit passwords.
 
-          **Connection stability** — Up to two standby routes, jitter-aware failover, adaptive packet copies, watchdog recovery and Black Box incident summaries help during interruptions. A complete internet outage can still interrupt play.
+          **Updates** — The 1.5 updater checks the detached Ed25519 signature before staging an update. First installs and older updater versions still require trust in the initial download.
 
-          **Moving from a 1.3, 1.4 or 1.5 preview?** Quit from the tray and install the full ZIP once. The updater skips lower version numbers.
-
-          **Automatic updates** — From 1.2 onward, Luma checks GitHub Releases on startup and every six hours. Verified updates install on full exit. Relaunch the app to use the new version. You can turn automatic checks off in Settings.
-
-          Russian UI · English guide · Administrator access required. The executable is unsigned. SHA256SUMS.txt lists both assets. Trust only known peers. [Dependency review](https://github.com/whitesuns-eng/Luma-LAN/actions/runs/51753487672) includes unresolved advisories.
+          Russian UI · English guide · Administrator access required. The EXE has no Windows Authenticode signature. SHA256SUMS.txt lists the ZIP, EXE and detached signature. Trust only known peers. [Dependency review](https://github.com/whitesuns-eng/Luma-LAN/actions/runs/51753487672) includes unresolved advisories.
           END
-          gh release create "v$VERSION" LumaLAN-*.zip LumaLAN-*.exe SHA256SUMS.txt --target "$GITHUB_SHA" --title "Luma LAN $VERSION" --notes-file notes.md
+          gh release create "v$VERSION" LumaLAN-*.zip LumaLAN-*.exe LumaLAN-*.exe.sig SHA256SUMS.txt --target "$GITHUB_SHA" --title "Luma LAN $VERSION" --notes-file notes.md
       - name: Verify the public download and updater metadata without credentials
         run: |
           set -euo pipefail
           mkdir public
-          for ext in zip exe; do
+          for ext in zip exe exe.sig; do
             file="LumaLAN-$VERSION-windows-x64.$ext"
             curl --fail --silent --show-error -L --retry 5 --retry-all-errors --retry-delay 4 "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$file" -o "public/$file"
           done

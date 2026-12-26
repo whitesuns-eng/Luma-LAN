@@ -730,7 +730,7 @@ fn rows(r: &Room, st: Option<&Status>) -> Vec<Member> {
         }
     }
     for (name, ip) in &r.history {
-        if !out.iter().any(|x| &x.name == name) {
+        if !out.iter().any(|x| &x.name == name || &x.ip == ip) {
             out.push(Member {
                 name: name.clone(),
                 id: 0,
@@ -797,6 +797,7 @@ impl eframe::App for App {
             }
             for x in rows(room, Some(s)) {
                 if x.on && room.history.get(&x.name) != Some(&x.ip) {
+                    room.history.retain(|_,ip|ip!=&x.ip);
                     room.history.insert(x.name, x.ip);
                     dirty = true;
                 }

@@ -21,7 +21,9 @@ fn apply(r:&Router,s:&Snapshot,token:[u8;32])->Res<()>{
     b.directory=s.members.iter().filter(|(who,e)|**who==id || !s.policy.isolated || own || s.policy.manager(&hex(&e.token))).map(|(&id,e)|(id,(e.name.clone(),e.keys.clone(),0))).collect();
     let mut v=r.view.lock().unwrap();
     v.blocked.clear();
-    v.devices=s.members.iter().map(|(&id,e)|(id,hex(&e.token))).collect();
+    let devices=s.members.iter().map(|(&id,e)|(id,hex(&e.token))).collect();
+    if v.devices!=devices || v.policy.rev!=s.policy.rev{r.replies.lock().unwrap().clear();}
+    v.devices=devices;
     v.policy=s.policy.clone();
     v.pending=s.pending.clone();
     if v.command.as_ref().is_some_and(|c|c.rev!=s.policy.rev){v.command=None;}
@@ -98,7 +100,9 @@ async fn directory(r:Router,k:[u8;32],j:Arc<Join>,creator:bool){
         let mut found=false;
         while let Some(result)=attempts.join_next().await {
             if let Ok(Some(state))=result{
-                if apply(&r,&state,token).is_ok(){snapshot=state;misses=0;found=true;break}
+                if apply(&r,&state,token).is_ok(){
+                    snapshot=state;misses=0;found=true;break
+                }
                 r.view.lock().unwrap().note="Конфликт IP. Переподключись к сети.".into();
                 found=true;break
             }
