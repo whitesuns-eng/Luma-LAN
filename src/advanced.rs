@@ -151,6 +151,9 @@ impl App {
                 }
             });
         let s = &states[&p.room];
+        if let Some(net)=self.nets.get(&p.room){
+            manage::controls(ui,&mut self.manage,&mut self.prefs.rooms[p.room],s,net,dirty);
+        }
         let t=&s.traffic;
         if s.coordinator==255 {ui.small("Постоянный координатор · VPS");}else if s.coordinator!=0 {ui.small(format!("Координатор 10.186.{}.{} · игровые пакеты идут напрямую",s.subnet,s.coordinator));}
         ui.small(format!("Smart MTU · фрагмент {} Б   /   смен сети {}",s.mtu,s.roams));

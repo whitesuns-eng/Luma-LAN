@@ -59,3 +59,12 @@ pub fn file() -> io::Result<PathBuf> {
             .join("LumaLAN/profile.dat"),
     )
 }
+
+#[cfg(test)]
+#[test]
+fn dpapi_profile_roundtrip(){
+    let data=b"Luma private settings".to_vec();
+    let blob=protect(data.clone(),true).unwrap();
+    assert_ne!(data,blob);
+    assert_eq!(protect(blob,false).unwrap(),data);
+}

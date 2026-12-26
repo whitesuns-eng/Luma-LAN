@@ -1,4 +1,4 @@
-name: Compare 1.2.2 and 1.4 outages and traffic
+name: Compare 1.4 and 1.5 outages and traffic
 on:
   workflow_dispatch:
   push:
@@ -13,14 +13,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['1.2.2','1.4.0']
+        version: ['1.4.0','1.5.0']
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ matrix.version == '1.2.2' && 'v1.2.2' || github.sha }}
+          ref: ${{ matrix.version == '1.4.0' && 'fcc9086e4da625ef5d50968727cc07904020d9c7' || github.sha }}
           path: candidate
           persist-credentials: false
       - name: Compare routing using virtual time
@@ -33,7 +33,7 @@ jobs:
           $source=Get-Content -Raw $path
           if (!$source.Contains('use std::time::Instant;')) { throw 'Clock import missing' }
           Set-Content $path ($source.Replace('use std::time::Instant;', 'use tokio::time::Instant;'))
-          $bench=if ('${{ matrix.version }}' -eq '1.4.0') {'hub-traffic.rs'} else {'traffic.rs'}
+          $bench='hub-traffic.rs'
           Add-Content $path ("`n" + (Get-Content -Raw "../.github/bench/$bench"))
           Add-Content src/guard.rs ("`n" + (Get-Content -Raw ../.github/bench/outages.rs))
           Add-Content Cargo.toml '

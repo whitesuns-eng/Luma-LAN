@@ -30,6 +30,13 @@ pub struct Peer {
 }
 #[derive(Default, Clone)]
 pub struct Status {
+    pub policy:crate::policy::Policy,
+    pub pending:BTreeMap<String,String>,
+    pub devices:BTreeMap<u8,String>,
+    pub command:Option<crate::policy::Request>,
+    pub blocked:String,
+    pub filtered:u64,
+
     pub coordinator:u8,
     pub directory_down:bool,
     pub discovery:BTreeMap<(u8,u16),Instant>,
@@ -54,6 +61,12 @@ pub struct Status {
     pub roster: Vec<(u8, String)>,
 }
 type View = Arc<Mutex<Status>>;
+fn port_allowed(d:&[u8],ports:&std::collections::BTreeSet<u16>)->bool{
+    if ports.is_empty(){return true}
+    if d.len()<20 || !matches!(d[9],6|17) || d[6]&0x3f!=0 || d[7]!=0{return false}
+    let h=(d[0] as usize & 15)*4;
+    h>=20 && d.len()>=h+(if d[9]==6{20}else{8}) && ports.contains(&u16::from_be_bytes([d[h+2],d[h+3]]))
+}
 fn destination(d: &[u8], net: u8, source: u8) -> Option<u8> {
     if d.len() < 20
         || d[0] >> 4 != 4
@@ -165,7 +178,7 @@ fn directory_key(k:&[u8;32],i:usize)->SecretKey{
     SecretKey::from_bytes(blake3::keyed_hash(k,format!("luma21/host/{i}").as_bytes()).as_bytes())
 }
 pub(super) fn public_ids(room:&Room)->String {
-    let k=*blake3::keyed_hash(&derive(&room.name,&room.password),b"luma-hub-v1").as_bytes();
+    let k=*blake3::keyed_hash(&derive(&room.name,&room.password),b"luma-hub-v2").as_bytes();
     let cfg=Servers{device:Some(identity(room,&k).session),..Default::default()};
     let mut ids:Vec<_>=(0..4).map(|i|cfg.device_key(i).unwrap().public().to_string()).collect();
     if room.directory_id.trim().is_empty(){
@@ -461,6 +474,7 @@ fn event(s: &mut Status, text: String) {
 }
 #[derive(Clone)]
 struct Router {
+    seed:[u8;32],
     servers:Servers,
     hub:bool,
     local:Arc<Mutex<BTreeMap<usize,(Endpoint,EndpointAddr)>>>,
@@ -474,7 +488,7 @@ impl Router {
     fn new(host: bool, nick: String, v: View, inject: Port, opts: Arc<Mutex<Options>>) -> Self {
         Self {
             host,
-            servers:Servers::default(),hub:false,local:Default::default(),
+            seed:[0;32],servers:Servers::default(),hub:false,local:Default::default(),
             view: v,
             board: Arc::new(Mutex::new(Board {
                 nick,
@@ -505,6 +519,14 @@ impl Router {
         let Some(dst) = destination(&d, net, source) else {
             return;
         };
+        if self.hub && via!=0 {
+            let mut s=self.view.lock().unwrap();
+            let reject=!s.blocked.is_empty() || (!s.devices.is_empty() && !s.devices.contains_key(&via)) ||
+                (s.policy.isolated && !s.devices.get(&via).is_some_and(|id|s.policy.manager(id))
+                    && !s.devices.get(&my).is_some_and(|id|s.policy.manager(id))) ||
+                !port_allowed(&d,&s.policy.ports);
+            if reject {s.filtered+=1;return;}
+        }
         if dst==255 && via!=0 {
             if let Some(port)=link::discovery(&d) {
                 let mut s=self.view.lock().unwrap();
@@ -681,7 +703,7 @@ impl Router {
             }
         }
         s.discovery.retain(|_,t|t.elapsed()<Duration::from_secs(30));
-        if self.hub && s.my!=0 {s.note=if s.directory_down {"VPS недоступен · повтор подключения"}else if s.coordinator==255 {"Хаб · координатор VPS"}else if s.coordinator==s.my {"Хаб · координатор"} else {"Хаб · прямые соединения"}.into();} else if !self.host && s.my != 0 {
+        if self.hub && !s.blocked.is_empty(){s.note=s.blocked.clone();}else if self.hub && s.my!=0 {s.note=if s.directory_down {"VPS недоступен · повтор подключения"}else if s.coordinator==255 {"Хаб · координатор VPS"}else if s.coordinator==s.my {"Хаб · координатор"} else {"Хаб · прямые соединения"}.into();} else if !self.host && s.my != 0 {
             s.note = if b.selected.contains_key(&1) {
                 "Адаптер готов".into()
             } else {
@@ -1243,6 +1265,8 @@ impl Network {
             opts.clone(),
         );
         r.hub=true;
+        r.seed=crate::policy::device_seed(&room.identity);
+        view.lock().unwrap().policy=room.policy.clone();
         r.servers=servers;
         let board = r.board.clone();
         let (s, o) = (view.clone(), online.clone());
@@ -1283,7 +1307,7 @@ async fn run(
         s.subnet = k[0] % 250 + 1;
         s.note = if r.hub {"Поиск участников хаба…"}else{"Поиск хоста… "}.into();
     }
-    let k=if r.hub {*blake3::keyed_hash(&k,b"luma-hub-v1").as_bytes()}else{k};
+    let k=if r.hub {*blake3::keyed_hash(&k,b"luma-hub-v2").as_bytes()}else{k};
     let join = Arc::new(identity(&room, &k));
     if !r.servers.urls.is_empty(){r.servers.device=Some(join.session);}
     let routes = paths(k, r.host, online, r.view.clone(),&r.servers).await?;
@@ -1427,4 +1451,15 @@ mod tests {
         assert_eq!(a.board.lock().unwrap().member, 2);
         assert!(a.view.lock().unwrap().restored > 0);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn allowed_ports_and_fragment_filter(){
+    let ports=crate::policy::parse_ports("6969,25565").unwrap();
+    let mut d=vec![0u8;48];d[0]=0x45;d[9]=17;
+    d[22..24].copy_from_slice(&25565u16.to_be_bytes());
+    assert!(port_allowed(&d,&ports));d[9]=6;assert!(port_allowed(&d,&ports));
+    d[6]=32;assert!(!port_allowed(&d,&ports));d[6]=0;
+    d[22..24].copy_from_slice(&445u16.to_be_bytes());assert!(!port_allowed(&d,&ports));
 }

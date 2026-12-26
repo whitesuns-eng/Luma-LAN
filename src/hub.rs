@@ -3,6 +3,13 @@ use super::*;
 
 include!("registry.rs");
 fn apply(r:&Router,s:&Snapshot,token:[u8;32])->Res<()>{
+    if !s.denied.is_empty(){
+        let mut b=r.board.lock().unwrap();
+        b.directory.clear();b.lanes.clear();b.selected.clear();b.pending.clear();
+        let mut v=r.view.lock().unwrap();v.peers.clear();v.roster.clear();v.devices.clear();
+        v.blocked=s.denied.clone();v.command=None;v.note=s.denied.clone();
+        return Ok(())
+    }
     let id=s.members.iter().find(|(_,e)|e.token==token).map(|(&id,_)|id).ok_or("Missing member")?;
     let mut b=r.board.lock().unwrap();
     if id==0 || id==255 || (b.member!=0 && id!=b.member) {
@@ -10,8 +17,14 @@ fn apply(r:&Router,s:&Snapshot,token:[u8;32])->Res<()>{
     }
     b.member=id;
     b.known=Some(Instant::now());
-    b.directory=s.members.iter().map(|(&id,e)|(id,(e.name.clone(),e.keys.clone(),0))).collect();
+    let own=s.policy.manager(&hex(&token));
+    b.directory=s.members.iter().filter(|(who,e)|**who==id || !s.policy.isolated || own || s.policy.manager(&hex(&e.token))).map(|(&id,e)|(id,(e.name.clone(),e.keys.clone(),0))).collect();
     let mut v=r.view.lock().unwrap();
+    v.blocked.clear();
+    v.devices=s.members.iter().map(|(&id,e)|(id,hex(&e.token))).collect();
+    v.policy=s.policy.clone();
+    v.pending=s.pending.clone();
+    if v.command.as_ref().is_some_and(|c|c.rev!=s.policy.rev){v.command=None;}
     v.roster=s.members.iter().map(|(&id,e)|(id,e.name.clone())).collect();
     v.coordinator=s.leader;
     v.directory_down=false;
@@ -21,12 +34,11 @@ fn elected(b:&Board)->bool{
     b.member>0 && !b.selected.keys().any(|&id|id<b.member&&!b.silent(id))
 }
 async fn answer(c:Connection,r:Router,db:Arc<Mutex<Registry>>,k:[u8;32])->Res<()>{
-    let h:Hello=serde_json::from_slice(&read(&c,&r).await?)?;
+    let Envelope{hello:h,command,..}=verified(&read(&c,&r).await?)?;
     if !h.entry.keys.values().any(|&x|x==c.remote_id()){return Err("Endpoint mismatch".into())}
     let bytes={
         let mut d=db.lock().unwrap();
-        d.join(h,&k)?;
-        serde_json::to_vec(&d.snapshot)?
+        serde_json::to_vec(&d.process(h,&k,command.as_ref())?)?
     };
     send(&c,&bytes,&r).await?;
     let _=timeout(Duration::from_secs(3),c.closed()).await;
@@ -55,7 +67,8 @@ async fn fetch(ep:Endpoint,addr:EndpointAddr,r:Router,payload:Vec<u8>)->Res<Snap
 async fn directory(r:Router,k:[u8;32],j:Arc<Join>,creator:bool){
     let mut snapshot=Snapshot::default();
     let mut misses=0u32;
-    let token=*blake3::hash(&j.session).as_bytes();
+    let token=crate::policy::public(&r.seed);
+    snapshot.policy=r.view.lock().unwrap().policy.clone();
     let mut leader:Option<Arc<Mutex<Registry>>>=None;
     let mut listeners=tokio::task::JoinSet::new();
     loop {
@@ -64,16 +77,19 @@ async fn directory(r:Router,k:[u8;32],j:Arc<Join>,creator:bool){
         let (my,eligible)={let b=r.board.lock().unwrap();(b.member,elected(&b))};
         let hello=Hello{proof:proof(&k),preferred:if my!=0{my}else if creator{1}else{j.preferred},
             entry:Entry{token,name:j.nick.clone(),keys:routes.iter().map(|(&i,(ep,_))|(i,ep.id())).collect()}};
+        let command=r.view.lock().unwrap().command.clone();
         if let Some(db)=&leader {
-            let state=db.lock().unwrap().refresh(hello,&k);
-            if let Ok(state)=state {let _=apply(&r,&state,token);}
+            let state={let mut d=db.lock().unwrap();let mut reply=d.process(hello,&k,command.as_ref()).ok();if let Some(s)=&mut reply {if let Some((&id,_))=s.members.iter().find(|(_,e)|e.token==token){d.snapshot.leader=id;s.leader=id;}}reply};
+            if let Some(state)=state {let _=apply(&r,&state,token);
+                if !state.denied.is_empty(){listeners.abort_all();leader=None;}
+            }
             sleep(Duration::from_secs(1)).await;
             continue
         }
         let mut attempts=tokio::task::JoinSet::new();
         for (&i,(ep,addr)) in &routes {
             if i>=2 {continue}
-            let (ep,addr,rc,data)=(ep.clone(),addr.clone(),r.clone(),serde_json::to_vec(&hello).unwrap());
+            let (ep,addr,rc,data)=(ep.clone(),addr.clone(),r.clone(),signed_bytes(hello.clone(),command.clone(),&r.seed));
             attempts.spawn(async move{
                 if i==1 {sleep(Duration::from_millis(700)).await;}
                 timeout(Duration::from_secs(5),fetch(ep,addr,rc,data)).await.ok()?.ok()
@@ -95,9 +111,15 @@ async fn directory(r:Router,k:[u8;32],j:Arc<Join>,creator:bool){
             s.directory_down=true;
         }
         if r.servers.directory.is_some(){sleep(Duration::from_secs(3)).await;continue}
+        if !r.view.lock().unwrap().blocked.is_empty(){sleep(Duration::from_secs(3)).await;continue}
         misses+=1;
         let promote=if my==0 {creator || (j.preferred>0 && misses>=3)} else {eligible && misses>=2 && elected(&r.board.lock().unwrap())};
         if promote {
+            if snapshot.policy.owner.is_empty(){
+                if !creator {sleep(Duration::from_secs(3)).await;continue}
+                snapshot.policy.owner=hex(&token);
+            }
+            if !snapshot.policy.permits(&hex(&token)){sleep(Duration::from_secs(3)).await;continue}
             let db=Arc::new(Mutex::new(Registry::inherit(snapshot.clone())));
             let online=Arc::new(AtomicU8::new(0));
             for i in 0..2 {
@@ -179,7 +201,7 @@ mod tests{
             db.snapshot.leader=db.join(hello(2,&eb),&[9;32]).unwrap();
             let entry=local().await;let fourth=local().await;
             jobs.spawn(listener(entry.clone(),b.clone(),Arc::new(Mutex::new(db)),[9;32]));
-            let next=fetch(fourth.clone(),addr(&entry),node(4).0,serde_json::to_vec(&hello(4,&fourth)).unwrap()).await.unwrap();
+            let next=fetch(fourth.clone(),addr(&entry),node(4).0,signed_bytes(hello(4,&fourth),None,&[4;32])).await.unwrap();
             assert_eq!(next.leader,2);assert_eq!(next.members[&4].keys[&0],fourth.id());
             apply(&b,&next,[2;32]).unwrap();apply(&c,&next,[3;32]).unwrap();
             assert_eq!(c.board.lock().unwrap().member,3);
@@ -200,9 +222,9 @@ pub(super) fn bench_sync(a:Router,b:Router)->Monitor{
         let ep=b.local.lock().unwrap()[&0].0.clone();
         loop{
             db.lock().unwrap().refresh(hello(1,&a),&[9;32]).unwrap();
-            let data=serde_json::to_vec(&hello(2,&b)).unwrap();
+            let data=signed_bytes(hello(2,&b),None,&[2;32]);
             let state=fetch(ep.clone(),addr.clone(),b.clone(),data).await.unwrap();
-            apply(&a,&state,[1;32]).unwrap();apply(&b,&state,[2;32]).unwrap();
+            apply(&a,&state,[1;32]).unwrap();apply(&b,&state,crate::policy::public(&[2;32])).unwrap();
             sleep(Duration::from_secs(5)).await;
         }
     }))

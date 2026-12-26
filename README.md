@@ -1,6 +1,15 @@
 # Luma LAN
 
-## 1.4.0 preview
+## 1.5.0 preview
+
+Everyone in the same room needs 1.5. Existing room profiles are retained. The hub protocol changed and earlier devices must upgrade together. Regenerate VPS endpoint lists.
+
+Open Advanced → Управление сетью и безопасность. The owner can approve devices, delegate moderation, transfer ownership, isolate ordinary members and limit inbound TCP/UDP ports. Compare full fingerprints over a trusted channel. A kick lasts 60 seconds. A ban follows a saved device identity. Enable approval to prevent entry from newly generated identities. The coordinator is trusted. For persistent enforcement use a pinned directory. Peers cannot merge conflicting policy after a partition.
+
+Favorite rooms sort first. Aliases, event history and settings stay in the Windows DPAPI profile. Copy a room link or scan a QR code and paste the link in the join form. Share the password separately. Changing it in Edit switches to a new room key, so all peers must update the password. Old participants may continue using the old network.
+
+Updates require a detached Ed25519 signature as well as a matching GitHub SHA-256 digest. Without a trusted release key this preview refuses new installations through the updater.
+
 
 Peer hubs are automatic. The old mesh setting is ignored. Upgrade all participants before connecting. The stable 1.2.2 room protocol is separate.
 

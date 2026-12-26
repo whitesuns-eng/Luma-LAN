@@ -74,6 +74,14 @@ fn client()->ResultT<reqwest::Client>{
         if p.previous().len()<4 && trusted(p.url()){p.follow()}else{p.stop()}
       })).build().map_err(|_|"Не удалось запустить HTTPS")
 }
+fn verify_update(pubhex:&str,version:&str,data:&[u8],sig:&[u8])->ResultT<()>{
+    if pubhex.len()!=64 || !pubhex.bytes().all(|c|c.is_ascii_hexdigit()) {return Err("Нет ключа издателя. Автоустановка отключена")}
+    let mut key=[0u8;32];
+    for (i,b) in key.iter_mut().enumerate(){*b=u8::from_str_radix(&pubhex[2*i..2*i+2],16).map_err(|_|"Неверный ключ")?;}
+    let message=format!("LumaLAN-{version}-windows-x64.exe\n{}",hash(data));
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519,key)
+        .verify(message.as_bytes(),sig).map_err(|_|"Подпись обновления недействительна")
+}
 async fn check(current:&str)->ResultT<Option<Package>>{
     let client=client()?;
     let meta=fetch(&client,API,1024*1024).await?;
@@ -83,6 +91,10 @@ async fn check(current:&str)->ResultT<Option<Package>>{
     let data=fetch(&client,&a.browser_download_url,a.size).await?;
     if data.len()!=a.size{return Err("Неполная загрузка")}
     validate(&data,&digest)?;
+    let public=option_env!("LUMA_SIGNING_PUBLIC_KEY").unwrap_or("");
+    if public.is_empty(){return Err("Для этой сборки нет ключа издателя. Автоустановка отключена")}
+    let signature=fetch(&client,&format!("{}.sig",a.browser_download_url),64).await?;
+    verify_update(public,&version,&data,&signature)?;
     Ok(Some(Package{version,data,digest}))
 }
 
@@ -201,6 +213,16 @@ mod tests{
             name:"LumaLAN-1.10.0-windows-x64.exe".into(),state:"uploaded".into(),size:1200,
             browser_download_url:format!("{ROOT}/v1.10.0/LumaLAN-1.10.0-windows-x64.exe"),digest:Some(hash(b"test"))
         }]}
+    }
+    #[test]
+    fn signatures_bind_content_and_version(){
+        use ring::signature::KeyPair;
+        let key=crate::policy::device_key(&[42;32]);let public=crate::policy::hex(key.public_key().as_ref());
+        let signed=key.sign(format!("LumaLAN-1.5.0-windows-x64.exe\n{}",hash(b"payload")).as_bytes());
+        assert!(verify_update(&public,"1.5.0",b"payload",signed.as_ref()).is_ok());
+        assert!(verify_update(&public,"1.5.1",b"payload",signed.as_ref()).is_err());
+        assert!(verify_update(&public,"1.5.0",b"altered",signed.as_ref()).is_err());
+        assert!(verify_update("","1.5.0",b"payload",signed.as_ref()).is_err());
     }
     #[test]
     fn stable_versions_only(){

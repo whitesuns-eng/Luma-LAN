@@ -5,6 +5,8 @@ use std::{
     fs, io, os::windows::process::CommandExt, path::PathBuf, process::Command, time::Duration,
 };
 mod updater;
+mod policy;
+mod manage;
 mod device;
 mod hud;
 mod ink;
@@ -21,6 +23,10 @@ const GREEN: C = RED;
 const DIM: C = C::from_rgb(92, 92, 89);
 #[derive(Default, Serialize, Deserialize, Clone)]
 struct Room {
+    #[serde(default)] policy:policy::Policy,
+    #[serde(default)] favorite:bool,
+    #[serde(default)] aliases:BTreeMap<String,String>,
+    #[serde(default)] events:Vec<String>,
     #[serde(default)]
     identity: String,
     #[serde(default)]
@@ -121,6 +127,7 @@ struct App {
     msg: String,
     selected: u8,
     panel: advanced::Panel,
+    manage:manage::Panel,
     show: bool,
     confirm: Option<usize>,
     hud: Option<hud::Hud>,
@@ -169,6 +176,7 @@ impl App {
             msg,
             selected: 1,
             panel: Default::default(),
+            manage:Default::default(),
             show: false,
             confirm: None,
             hud: None,
@@ -256,6 +264,7 @@ impl App {
             .get(self.prefs.index)
             .map(|r| r.nick.clone())
             .unwrap_or_default();
+        self.manage.invite.clear();
         self.room = Room {
             host,
             nick,
@@ -284,6 +293,10 @@ impl App {
                 self.room.history.clear();
                 self.room.preferred = 0;
             }
+            if old.name!=self.room.name {self.room.policy=Default::default();self.room.aliases.clear();}
+            if old.password!=self.room.password && !old.policy.owner.is_empty(){
+                self.room.host=old.policy.owner==manage::fingerprint(old);
+            }
             self.prefs.rooms[i] = self.room.clone();
             i
         } else {
@@ -304,6 +317,20 @@ impl App {
                 ui.selectable_value(&mut self.room.host, true, "Создать сеть");
                 ui.selectable_value(&mut self.room.host, false, "Войти в сеть");
             });
+            if !self.room.host && self.edit.is_none(){
+                ui.collapsing("Вставить приглашение",|ui|{
+                    ui.text_edit_singleline(&mut self.manage.invite);
+                    if ui.button("Заполнить по ссылке").clicked(){
+                        match manage::import(&self.manage.invite,&mut self.room){
+                            Ok(())=>{self.msg="Проверь сеть и адрес VPS перед входом.".into();self.manage.invite.clear();}
+                            Err(())=>self.msg="Неверная ссылка Luma LAN".into(),
+                        }
+                    }
+                });
+            }
+            if self.edit.is_some(){
+                ui.small("Новый пароль меняет ключ и адрес сети. Передай его участникам отдельно. На VPS обнови настройки сервера.");
+            }
             field(ui, "Ваш ник", &mut self.room.nick, 24, false);
             field(ui, "Имя сети", &mut self.room.name, 40, false);
             field(ui, "Пароль", &mut self.room.password, 96, !self.show);
@@ -353,7 +380,10 @@ impl App {
             .max_height(ui.available_height().max(85.))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 5.;
-                for (i, r) in self.prefs.rooms.iter_mut().enumerate() {
+                let mut order:Vec<_>=(0..self.prefs.rooms.len()).collect();
+                order.sort_by_key(|&i|!self.prefs.rooms[i].favorite);
+                for i in order {
+                    let r=&mut self.prefs.rooms[i];
                     let st = states.get(&i);
                     let active = st.is_some();
                     let members = rows(r, st);
@@ -424,7 +454,8 @@ impl App {
                                                     ("Подключиться", 1),
                                                     ("Вывести в HUD", 2),
                                                     ("Копировать имя", 3),
-                                                    ("Изменить", 4),
+                                                    (if r.favorite {"Убрать из избранного"}else{"В избранное"},9),
+                                                    ("Изменить / пароль", 4),
                                                     ("Забыть сеть", 5),
                                                 ] {
                                                     if active && matches!(k, 1 | 4 | 5)
@@ -590,6 +621,7 @@ impl App {
         if let Some((i, k)) = cmd {
             self.msg.clear();
             match k {
+                9 => {self.prefs.rooms[i].favorite^=true;*dirty=true;}
                 7 => self.begin(true),
                 8 => self.begin(false),
                 0 => {
@@ -618,6 +650,8 @@ impl App {
                 5 => self.confirm = Some(i),
                 6 => {
                     self.confirm = None;
+                    self.manage=Default::default();
+                    self.panel=Default::default();
                     self.prefs.rooms.remove(i);
                     self.nets = std::mem::take(&mut self.nets)
                         .into_iter()
@@ -660,6 +694,7 @@ fn rows(r: &Room, st: Option<&Status>) -> Vec<Member> {
             } else {
                 "Онлайн".into()
             };
+            let name=s.devices.get(&id).and_then(|k|r.aliases.get(k)).filter(|n|!n.is_empty()).cloned().unwrap_or(name);
             out.push(Member {
                 name,
                 id,
@@ -752,6 +787,10 @@ impl eframe::App for App {
             .collect();
         for (&i, s) in &states {
             let room = &mut self.prefs.rooms[i];
+            if !s.policy.owner.is_empty() && s.policy!=room.policy {
+                room.policy=s.policy.clone();dirty=true;
+            }
+            if manage::observe(&mut self.manage,room,s){dirty=true;}
             if (s.my > 1 || (s.my==1 && s.coordinator!=0)) && s.my != room.preferred {
                 room.preferred = s.my;
                 dirty = true;

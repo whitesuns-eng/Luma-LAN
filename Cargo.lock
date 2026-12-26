@@ -4,17 +4,20 @@ version = 4
 
 [[package]]
 name = "LumaLAN"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "argon2",
+ "base64 0.22.1",
  "blake3",
  "der",
  "ed25519",
  "eframe",
  "iroh",
  "pkcs8",
+ "qrcodegen",
  "raw-window-handle",
  "reqwest 0.12.28",
+ "ring",
  "serde",
  "serde_json",
  "sha2",
@@ -3367,6 +3370,12 @@ checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quinn"
