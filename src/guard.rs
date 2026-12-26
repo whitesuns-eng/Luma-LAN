@@ -5,6 +5,9 @@ pub(super) struct Guard {
     pub(super) pins: BTreeMap<u8,usize>,
     pub(super) spare: BTreeMap<u8,usize>,
     pub(super) arrivals:BTreeMap<u8,Instant>,
+    drops:(u64,u64),
+    second: BTreeMap<u8,usize>,
+    incidents: BTreeMap<u8,(Instant,bool)>,
     stalled: std::collections::BTreeSet<Lane>,
     pub(super) warm:BTreeMap<Lane,Instant>,
     pub(super) healthy: BTreeMap<Lane,Instant>,
@@ -33,15 +36,42 @@ impl Guard {
     }
 }
 impl Board{
+    // Each lane is bound to a distinct regional relay. Direct lanes can still share a path.
+    pub(super) fn backups(&self,id:u8,exclude:usize)->[Option<usize>;2] {
+        let kind=self.lanes.get(&(id,exclude)).map(|p|p.h.kind).unwrap_or("");
+        let mut candidates=[None,None];
+        for (&(who,i),p) in &self.lanes {
+            if who!=id || i==exclude || !p.h.ready || Self::stale(p) || p.tx.is_closed() || p.tx.capacity()<64 {continue}
+            let verified=self.guard.warm.get(&(id,i)).is_some_and(|t|t.elapsed()<Duration::from_secs(3));
+            let penalty=if kind=="P2P" && p.h.kind=="P2P" {80} else {0};
+            let rank=(p.h.score(0).saturating_add(penalty+if verified{0}else{200}),i);
+            if candidates[0].is_none_or(|v|rank<v) {candidates[1]=candidates[0];candidates[0]=Some(rank);}
+            else if candidates[1].is_none_or(|v|rank<v){candidates[1]=Some(rank);}
+        }
+        candidates.map(|entry|entry.map(|(_,i)|i))
+    }
+    pub(super) fn warming(&self,id:u8,i:usize)->bool{
+        self.guard.spare.get(&id)==Some(&i)||self.guard.second.get(&id)==Some(&i)
+    }
+    pub(super) fn restart_due(&self,id:u8,i:usize,tag:usize)->bool{
+        let Some(p)=self.lanes.get(&(id,i)) else{return false};
+        if p.connection!=tag || !p.h.ready {return false}
+        let healthy=self.lanes.iter().any(|(&(who,j),alt)|who==id&&j!=i&&alt.h.ready&&!Self::stale(alt)&&!alt.tx.is_closed());
+        let limit=if healthy {1200+100*i as u64} else {6500+350*i as u64};
+        p.ack.elapsed()>=Duration::from_millis(limit)
+    }
     pub(super) fn watch(&mut self,id:u8,opts:&Options,sample:bool,s:&mut Status){
         let old=self.selected.get(&id).copied();
-        let mut backup=None;
-        let mut best=u32::MAX;
+        let [backup,second]=self.backups(id,old.unwrap_or(usize::MAX));
+        if let Some(j)=second {self.guard.second.insert(id,j);}else{self.guard.second.remove(&id);}
+        let mut bad_count=0;
+        let mut good_count=0;
         for (&(who,i),p) in &self.lanes { let lane=(who,i);
             if who!=id || !p.h.ready {continue}
             let age=p.ack.elapsed().as_millis();
             let bad=Self::stale(p);
             if bad {
+                bad_count+=1;
                 self.guard.healthy.remove(&lane);
                 if self.guard.stalled.insert(lane){
                     self.guard.note(id,format!("stall {} gap_ms={age}",REG[i]));
@@ -55,11 +85,24 @@ impl Board{
                 if self.guard.stalled.remove(&lane){
                     self.guard.note(id,format!("recovered {}",REG[i]));
                 }
-                let verified=self.guard.warm.get(&lane).is_some_and(|t|t.elapsed()<Duration::from_secs(3));let score=p.h.score(0).saturating_add(if verified{0}else{200});
-                if old!=Some(i)&&score<best&&p.tx.capacity()>0{backup=Some(i);best=score;}
+                good_count+=1;
             }
             if sample{
                 self.guard.note(id,format!("sample {} {} active={} rtt_ms={} loss_pct={:.2} jitter_ms={:.1} gap_ms={age} queue={} fec={} warm={}",REG[i],p.h.kind,old==Some(i),p.h.rtt,p.h.loss,p.h.jitter,256-p.tx.capacity(),p.h.block,self.guard.warm.get(&lane).is_some_and(|t|t.elapsed()<Duration::from_secs(3))));
+            }
+        }
+        let all=good_count==0;
+        if bad_count>0 || (all && old.is_some()) {
+            let cause=if all{"all_routes_unresponsive"}else{"isolated_route_stall"};
+            if self.guard.incidents.get(&id).is_none_or(|v|v.1!=all) {
+                if let Some((start,_))=self.guard.incidents.insert(id,(Instant::now(),all)){
+                    self.guard.note(id,format!("incident_phase_ms={}",start.elapsed().as_millis()));
+                }
+                self.guard.note(id,format!("incident likely={cause} responsive={good_count} stalled={bad_count}"));
+            }
+        } else if good_count>0 {
+            if let Some((start,all_down))=self.guard.incidents.remove(&id) {
+                self.guard.note(id,format!("incident_end duration_ms={} all_down={all_down}",start.elapsed().as_millis()));
             }
         }
         let prev=self.guard.spare.remove(&id);
@@ -69,6 +112,11 @@ impl Board{
             self.guard.boost.remove(&id);self.guard.note(id,"burst_end".into());
         }
         if sample {
+            let (queue,adapter)=self.guard.drops;
+            if s.congested>queue || s.injection_drops>adapter {
+                self.guard.note(0,format!("incident local queue_drops={} adapter_drops={}",s.congested.saturating_sub(queue),s.injection_drops.saturating_sub(adapter)));
+            }
+            self.guard.drops=(s.congested,s.injection_drops);
             let r=s.diag.entry(id).or_default();
             self.guard.note(id,format!("traffic tx={} rx={} recovered={} copies={} queue_drops_total={} switches_total={} adapter_drops_total={}",r.tx,r.rx,r.saved,self.guard.copies.get(&id).copied().unwrap_or_default(),s.congested,s.switches,s.injection_drops));
         }
@@ -158,5 +206,43 @@ fn bypass_backlog_without_duplicating_into_it(){
     b.lanes.insert((1,0),a);b.lanes.insert((1,1),c);b.selected.insert(1,0);
     b.guard.burst(1);assert!(b.forward(1,vec![1;64],true));
     assert!(alt.try_recv().is_ok());assert_eq!(rx.len(),200);
+}
+#[test]
+fn two_warm_reserves_and_adaptive_copies(){
+    let mut b=Board::default();let mut queues=Vec::new();
+    for i in 0..3 {
+        let (mut p,q)=path(20+i as u64);
+        p.h.kind=if i==2 {"RELAY"}else{"P2P"};
+        b.lanes.insert((1,i),p);queues.push(q);
+    }
+    b.selected.insert(1,0);b.watch(1,&Options::default(),false,&mut Status::default());
+    assert_eq!(b.guard.spare[&1],2);
+    assert!(b.warming(1,1)&&b.warming(1,2));
+    b.lanes.get_mut(&(1,0)).unwrap().h.loss=10.;
+    assert!(b.forward(1,vec![42;64],true));
+    let frame=queues[0].try_recv().unwrap();
+    assert_eq!(queues[1].try_recv().unwrap(),frame);
+    assert_eq!(queues[2].try_recv().unwrap(),frame);
+    b.forward(1,vec![42;64],false);
+    assert_eq!(queues[1].len()+queues[2].len(),0);
+}
+#[test]
+fn watchdog_and_incident_phases(){
+    let mut b=Board::default();let mut s=Status::default();
+    let (a,_a)=path(15);let (c,_c)=path(25);
+    b.lanes.insert((1,0),a);b.lanes.insert((1,1),c);b.selected.insert(1,0);
+    b.lanes.get_mut(&(1,0)).unwrap().ack=Instant::now()-Duration::from_secs(2);
+    assert!(b.restart_due(1,0,1));assert!(!b.restart_due(1,0,2));
+    b.watch(1,&Options::default(),false,&mut s);
+    assert!(!b.guard.incidents[&1].1);
+    b.lanes.get_mut(&(1,1)).unwrap().ack=Instant::now()-Duration::from_secs(2);
+    assert!(!b.restart_due(1,0,1));b.watch(1,&Options::default(),false,&mut s);
+    assert!(b.guard.incidents[&1].1);
+    b.lanes.get_mut(&(1,0)).unwrap().ack=Instant::now()-Duration::from_secs(8);
+    assert!(b.restart_due(1,0,1));
+    for p in b.lanes.values_mut(){p.ack=Instant::now();}
+    b.watch(1,&Options::default(),false,&mut s);
+    assert!(b.guard.incidents.is_empty());
+    assert!(b.guard.records.iter().any(|r|r.1.contains("incident_end")));
 }
 }

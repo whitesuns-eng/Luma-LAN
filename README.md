@@ -65,3 +65,9 @@ The version must match Cargo.toml. Use a fresh release number for each publicati
 ## Stability in 1.2.1
 
 Roster updates run separately from game traffic. A healthy standby can take packets immediately if the selected lane stalls, disappears or builds a backlog. Black Box reports late heartbeat intervals, adapter drops and gaps between delivered data frames. Idle time can also cause a gap.
+
+## 1.3.0 preview
+
+Two standby lanes can receive warm-up probes across the existing regional endpoints. Luma favors a different transport when scores are close. Direct connections may share a physical link. With duplication enabled, severe packet loss or jitter can trigger two backup copies. The watchdog closes an unresponsive connection earlier when a healthy alternate exists. During a shared outage it staggers retries.
+
+Black Box automatically records incident phases for isolated stalls, shared outages and recovery. Local adapter and queue drops use peer slot zero. These observations cannot identify the physical cause of an outage. Export from Advanced. The stable download above remains available during testing.

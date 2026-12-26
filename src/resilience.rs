@@ -113,13 +113,14 @@ impl Board {
             .or(primary);
         let Some((i,path))=chosen else {return false;};
         let age = path.ack.elapsed().as_millis();
-        let risk = age >= 65 || path.h.loss >= 3. || path.h.jitter >= 20.;
+        let deadline=48+(path.h.jitter as u128).min(12);
+        let risk = age >= deadline || path.h.loss >= 3. || path.h.jitter >= 20.;
         let window = self.protect.entry(id).or_insert(None);
         if risk && window.is_none_or(|t| t.elapsed().as_secs() >= 6) {
             *window = Some(Instant::now());
         }
         let mirror =
-            duplicate && (self.guard.active(id) || age >= 65 || window.is_some_and(|t| t.elapsed().as_millis() < 850));
+            duplicate && (self.guard.active(id) || age >= deadline || window.is_some_and(|t| t.elapsed().as_millis() < 850));
         let counter = self.numbers.entry(id).or_default();
         *counter += 1;
         let mut packet = Vec::with_capacity(d.len() + 12);
@@ -128,16 +129,19 @@ impl Board {
         packet.extend(d);
         let sent = path.tx.try_send(packet.clone()).is_ok();
         if mirror || !sent {
-            if let Some((_, alt)) = self
-                .lanes
-                .iter()
-                .filter(|((who, j), p)| *who == id && *j != i && !p.tx.is_closed() && p.tx.capacity() >= (if sent {64} else {1}) && p.h.ready && !Self::stale(p))
-                .min_by_key(|(_, p)| p.h.score(0))
-            {
-                let second=alt.tx.try_send(packet).is_ok();
-                if sent&&second{*self.guard.copies.entry(id).or_default()+=1;}
-                return second||sent;
+            let severe=duplicate && (path.h.loss>=8. || path.h.jitter>=35. || (age>=100 && !Self::stale(path)));
+            let mut delivered=sent;
+            let mut copies=0;
+            for j in self.backups(id,i).into_iter().flatten() {
+                let alt=&self.lanes[&(id,j)];
+                if alt.tx.try_send(packet.clone()).is_ok() {
+                    if delivered {copies+=1;}
+                    delivered=true;
+                    if !severe {break}
+                }
             }
+            if copies>0 {*self.guard.copies.entry(id).or_default()+=copies;}
+            return delivered;
         }
         sent
     }

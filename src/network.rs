@@ -524,7 +524,8 @@ impl Router {
                     let r = s.diag.entry(id).or_default();
                     r.path = format!("{} · {}", h.kind, REG[i]);
                     r.pin=b.guard.pins.get(&id).copied();
-                    r.backup=guard::label(b.guard.spare.get(&id).copied()).to_string();
+                    r.backup=(0..4).filter(|&j|b.warming(id,j)).map(|j|REG[j]).collect::<Vec<_>>().join(" + ");
+                    if r.backup.is_empty(){r.backup="—".into();}
                     r.burst=b.guard.active(id);r.copies=b.guard.copies.get(&id).copied().unwrap_or_default();
                     r.block = h.block;
                     r.jitter = h.jitter;
@@ -660,7 +661,25 @@ async fn channel(
     } else {
         None
     };
+    // Supervise independently so a stuck pump can be interrupted without restarting other peers.
+    let supervisor = {
+        let rc=r.clone();
+        let conn=c.clone();
+        Monitor(tokio::spawn(async move {
+            loop {
+                sleep(Duration::from_millis(200)).await;
+                let mut b=rc.board.lock().unwrap();
+                if b.lanes.get(&(id,i)).is_none_or(|p|p.connection!=tag){break}
+                if b.restart_due(id,i,tag) {
+                    b.guard.note(id,format!("watchdog reconnect {}",REG[i]));
+                    conn.close(0u32.into(),b"probe timeout");
+                    break
+                }
+            }
+        }))
+    };
     let result = pump(&ep, &c, &r, id, i, tag, rx).await;
+    drop(supervisor);
     {
         let mut b = r.board.lock().unwrap();
         if b.lanes.get(&(id, i)).is_some_and(|p| p.connection == tag) {
@@ -729,7 +748,7 @@ async fn pump(
     loop {
         tokio::select! {
         _=warm.tick()=>{
-            let standby={let b=r.board.lock().unwrap();b.guard.spare.get(&id)==Some(&i)};
+            let standby={let b=r.board.lock().unwrap();b.warming(id,i)};
             if standby {let mut d=vec![0u8;1000];d[0]=9;d[1..5].copy_from_slice(&nonce.to_be_bytes());c.send_datagram(d.into())?;}
         }
         _=fast.tick()=>{nonce=nonce.wrapping_add(1);let mut data=vec![7];data.extend(nonce.to_be_bytes());c.send_datagram(data.into())?;} frame=rx.recv()=>{
@@ -771,7 +790,7 @@ async fn pump(
         let elapsed=previous_beat.elapsed().as_millis();
         previous_beat=Instant::now();
         if elapsed>850 {r.board.lock().unwrap().guard.note(id,format!("beat_interval_ms={elapsed} lane={i}"));}
-        if last.elapsed().as_secs()>if h.ready{6}else{40}{break}
+        if last.elapsed().as_secs()>if h.ready{9}else{40}{break}
         let opts=r.opts.lock().unwrap().clone();
         let n=probes.len().saturating_sub(2);
         let lost=probes.iter().take(n).filter(|(_,ok)|!*ok).count();
@@ -783,7 +802,6 @@ async fn pump(
         let mut roster=None;
         {
         let mut b=r.board.lock().unwrap();
-        if h.ready&&last.elapsed().as_millis()>2000&&b.selected.get(&id).is_some_and(|j|*j!=i)&&b.selected.get(&id).and_then(|j|b.lanes.get(&(id,*j))).is_some_and(|alt|!Board::stale(alt)){break}
         if opts.fec&&opts.burst&&b.guard.active(id){h.block=3;}
         if !r.host&&id!=1&&(!opts.mesh||b.directory.get(&id).and_then(|a|a.1.get(&i))!=Some(&c.remote_id())){break}
         let Some(p)=b.lanes.get_mut(&(id,i))else{break};
