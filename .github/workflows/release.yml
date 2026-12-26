@@ -5,11 +5,11 @@ on:
       version:
         description: Release number matching Cargo.toml
         required: true
-        default: '1.2.0'
+        default: '1.2.1'
         type: string
   push:
     branches: [main]
-    paths: ['.github/releases/v1.2.0.sha256']
+    paths: ['.github/releases/v1.2.1.sha256']
 permissions:
   contents: read
 jobs:
@@ -97,7 +97,7 @@ jobs:
       contents: write
       actions: read
     env:
-      VERSION: ${{ inputs.version || '1.2.0' }}
+      VERSION: ${{ inputs.version || '1.2.1' }}
     steps:
       - name: Fetch the tested package
         env:
@@ -106,8 +106,8 @@ jobs:
           set -euo pipefail
           export GH_REPO="$GITHUB_REPOSITORY"
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            gh run download 51834411083 -n LumaLAN-1.2.0
-            echo "f3725a90b53ed49ce13201a6a2655b4552f74e56a06f30b0b1c610a1052d9bd1  LumaLAN-1.2.0-windows-x64.zip" | sha256sum -c -
+            gh run download 51898198741 -n LumaLAN-1.2.1
+            echo "351cb2697d2fdb768d197430dbc49d235c253f6e6164d8f15ca032a5ae56dd80  LumaLAN-1.2.1-windows-x64.zip" | sha256sum -c -
           else
             gh run download "$GITHUB_RUN_ID" -n windows
           fi
@@ -127,6 +127,8 @@ jobs:
           cat >> notes.md <<'END'
 
           For a first install or an upgrade from 1.1, quit Luma from the tray, extract the full ZIP and launch LumaLAN.exe. Keep wintun.dll beside it. The standalone EXE is for the built-in updater.
+
+          **Connection stability** — Roster updates no longer block game datagrams. Luma can use a healthy standby immediately if the preferred lane stalls, disappears or builds a backlog. Black Box now records delivery gaps, late heartbeats and adapter drops. Idle traffic can also produce a gap.
 
           **Automatic updates** — From 1.2 onward, Luma checks GitHub Releases on startup and every six hours. Verified updates install on full exit. Relaunch the app to use the new version. You can turn automatic checks off in Settings.
 
