@@ -19,7 +19,7 @@ Choose **Выход** from the tray to install a pending update. Closing the win
 * **Connection watchdog** adapts probe frequency to activity and link quality. A stalled lane can be recycled while a responsive alternative carries traffic.
 * **Hot standby** checks up to two backup routes with adaptive probes. Regions identify endpoint slots. Two slots can share the same Wi-Fi and upstream link.
 * **Burst protection** temporarily strengthens enabled parity and duplication for five seconds after missed acknowledgements or failover. Additional traffic is possible.
-* **Route lock** pins the current peer lane for this session. Failover still works. A recovered pinned lane must stay healthy for two seconds before switching back when a backup is in use.
+* **Route lock** pins the current peer lane for this session. Failover still works. A recovered pinned lane must stay healthy for 300 ms before switching back when a backup is in use.
 * **Black Box** keeps up to 15 minutes or 65,536 diagnostic records per network in RAM. Under Settings → Advanced, click **Black Box · скопировать 15 минут** before disconnecting. Paste the result into a text file. Times are UTC Unix milliseconds. No automatic uploads, room names, addresses, passwords, nicknames or packet contents. Records show tunnel probes and traffic counters, not in-game loss.
 
 ## Start a session

@@ -29,3 +29,18 @@ jobs:
           path: docs
       - id: deploy
         uses: actions/deploy-pages@v4
+      - name: Verify the deployed download link
+        env:
+          SITE: ${{ steps.deploy.outputs.page_url }}
+        run: |
+          set -eu
+          link=$(grep -oE 'https://github.com/whitesuns-eng/Luma-LAN/releases/download/[^"]+-windows-x64.zip' docs/index.html | head -1)
+          test -n "$link"
+          for attempt in {1..18}; do
+            if curl -fsSL --max-time 12 "$SITE?revision=$GITHUB_SHA" -o deployed.html && grep -Fq "$link" deployed.html && curl -fsSL --max-time 30 "$link" -o download.zip && unzip -tq download.zip; then
+              echo "Verified $SITE and $link"
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
