@@ -1,0 +1,37 @@
+name: Paired 1.6 and 1.7 loopback
+on:
+  workflow_dispatch:
+  push:
+    branches: ['preview/1.7']
+    paths: ['.github/workflows/paired.yml']
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: baseline
+          ref: d97612b9b890f3ce007c681d663da4bdf16192be
+          persist-credentials: false
+      - name: Alternate six live samples on one Windows runner
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR=Join-Path $PWD 'target'
+          $bench=Get-Content -Raw candidate/.github/bench/hub-traffic.rs
+          foreach ($dir in 'baseline','candidate') {
+            Add-Content "$dir/src/network.rs" ("`n" + $bench)
+            cargo test --locked --manifest-path "$dir/Cargo.toml" --no-run
+            if ($LASTEXITCODE) {throw "Build failed $dir"}
+          }
+          foreach ($dir in 'baseline','candidate','candidate','baseline','baseline','candidate') {
+            cargo test --locked --manifest-path "$dir/Cargo.toml" traffic_loopback -- --nocapture | Tee-Object sample.log
+            $v=if ($dir -eq 'candidate') {'1.7.0'} else {'1.6.0'}
+            if ($LASTEXITCODE -or !(Select-String -Quiet -SimpleMatch -Path sample.log -Pattern "TRAFFIC $v active=true") -or !(Select-String -Quiet -Path sample.log -Pattern '1 passed')) {throw "Invalid run $dir"}
+          }
