@@ -1,0 +1,41 @@
+name: Verify 1.5.1 updater against stable 1.5.2
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/verify-152.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      LUMA_SIGNING_PUBLIC_KEY: ${{ vars.LUMA_SIGNING_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5c702c89fc755edaec2c10e68525db73a8141ae3
+          persist-credentials: false
+      - name: Compile the old updater with a 1.5.1 to 1.5.2 test assertion
+        shell: pwsh
+        run: |
+          $src=Get-Content -Raw src/updater.rs
+          $src=$src.Replace('let p=check("1.2.1",Progress::default())','let p=check(VERSION,Progress::default())').Replace('assert_eq!(p.version,VERSION);','assert_eq!(VERSION,"1.5.1"); assert_eq!(p.version,"1.5.2");')
+          if (!$src.Contains('assert_eq!(VERSION,"1.5.1")') -or !$src.Contains('let p=check(VERSION,Progress::default())')) { throw 'Fixture missing' }
+          Set-Content src/updater.rs $src
+          cargo test --locked --no-run
+          if ($LASTEXITCODE) {throw 'Build failed'}
+      - name: Check public Pages and actual signed EXE with 1.5.1 client code
+        shell: pwsh
+        run: |
+          for ($i=0; $i -lt 100; $i++) {
+            try {
+              $m=Invoke-RestMethod 'https://whitesuns-eng.github.io/Luma-LAN/version.json' -TimeoutSec 12
+              if ($m.tag_name -eq 'v1.5.2') {
+                cargo test --locked updater::tests::live_release_download -- --ignored --exact --nocapture | Tee-Object check.log
+                if (!$LASTEXITCODE -and (Select-String -Quiet -SimpleMatch -Path check.log -Pattern "1.5.2 $($m.assets[0].digest)") -and (Select-String -Quiet -Path check.log -Pattern '1 passed')) {exit 0}
+              }
+            } catch { Write-Output 'Waiting for Pages' }
+            Start-Sleep -Seconds 15
+          }
+          throw 'Updater could not verify v1.5.2'
