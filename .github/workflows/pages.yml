@@ -39,6 +39,7 @@ jobs:
             | select(any(.assets[]; .name==($file+".sig") and .size==64 and .state=="uploaded"))
             | {tag_name,draft,prerelease,assets:[.assets[] | select(.name==$file and .state=="uploaded" and (.digest|test("^sha256:[0-9a-f]{64}$"))) | {name,size,digest,state,browser_download_url}]}
             | select(.assets|length==1)' release.json > docs/version.json
+          echo "Publishing stable updater metadata for $version"
           sed -i "s/@STABLE@/$version/g" docs/index.html
       - uses: actions/configure-pages@v5
         with:
@@ -57,6 +58,11 @@ jobs:
           test -n "$link"
           for attempt in {1..18}; do
             if curl -fsSL --max-time 12 "${SITE}version.json?revision=$GITHUB_SHA" -o manifest.json && cmp docs/version.json manifest.json && curl -fsSL --max-time 12 "$SITE?revision=$GITHUB_SHA" -o deployed.html && grep -Fq "$link" deployed.html && curl -fsSL --max-time 30 "$link" -o download.zip && unzip -tq download.zip; then
+              if grep -q 'Luma-VPS-' deployed.html; then
+                vps=$(grep -oE 'https://github.com/whitesuns-eng/Luma-LAN/releases/download/[^"]+-linux-x64.tar.gz' deployed.html | head -1)
+                curl -fsSL --retry 4 "$vps" -o server.tar.gz
+                tar tzf server.tar.gz > /dev/null
+              fi
               echo "Verified $SITE and $link"
               exit 0
             fi

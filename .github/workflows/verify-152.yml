@@ -1,8 +1,6 @@
 name: Verify 1.5.1 updater against stable 1.5.2
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/verify-152.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
