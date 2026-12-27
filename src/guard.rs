@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Guard {
+    trend:BTreeMap<Lane,(f32,f32,u8)>,
     pub(super) pins: BTreeMap<u8,usize>,
     pub(super) spare: BTreeMap<u8,usize>,
     pub(super) arrivals:BTreeMap<u8,Instant>,
@@ -95,6 +96,10 @@ impl Board{
                 good_count+=1;
             }
             if sample{
+                let quality=p.h.score(0) as f32;
+                let t=self.guard.trend.entry(lane).or_insert((quality,quality,0));
+                t.2=if quality>t.0+8. && quality>t.1+15.{t.2.saturating_add(1)}else{0};
+                t.0=quality;t.1=0.8*t.1+0.2*quality;
                 self.guard.note(id,format!("sample {} {} active={} rtt_ms={} loss_pct={:.2} jitter_ms={:.1} gap_ms={age} queue={} fec={} warm={}",REG[i],p.h.kind,old==Some(i),p.h.rtt,p.h.loss,p.h.jitter,256-p.tx.capacity(),p.h.block,self.guard.warm.get(&lane).is_some_and(|t|t.elapsed()<Duration::from_secs(3))));
             }
         }
@@ -145,7 +150,8 @@ impl Board{
             if let (Some(i),Some(&j))=(current,self.guard.spare.get(&id)){
                 let p=self.lanes.get(&(id,i))?;
                 let alt=&self.lanes[&(id,j)];
-                let unstable=p.h.jitter>=14. || p.h.loss>=2.5 || p.tx.capacity()<96;
+                let rising=self.guard.trend.get(&(id,i)).is_some_and(|t|t.2>=2);
+                let unstable=rising||p.h.jitter>=14. || p.h.loss>=2.5 || p.tx.capacity()<96;
                 if !alt.h.ready || Self::stale(alt) || alt.tx.is_closed() || alt.tx.capacity()<96{return self.pick(id,smart);}
                 if unstable && alt.h.score(0).saturating_add(18)<p.h.score(0)
                     && self.guard.healthy.get(&(id,j)).is_some_and(|t|t.elapsed()>=Duration::from_millis(100)){

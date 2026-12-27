@@ -1,5 +1,7 @@
 #[path = "resilience.rs"]
 mod resilience;
+#[path="lab.rs"] mod lab;
+pub(crate) use lab::Lab;
 #[path="hub.rs"] mod hub;
 #[path="link.rs"] mod link;
 #[path="guard.rs"] mod guard;
@@ -30,6 +32,8 @@ pub struct Peer {
 }
 #[derive(Default, Clone)]
 pub struct Status {
+    pub notify:bool,
+    pub alerts:BTreeMap<u8,(u64,u32)>,
     pub reassign:Option<u8>,pub yield_to_peer:bool,
     pub policy:crate::policy::Policy,
     pub pending:BTreeMap<String,String>,
@@ -67,6 +71,10 @@ fn flow(d:&[u8])->Option<(u8,u16,u16)>{
     let h=(d[0] as usize & 15)*4;
     if h<20||d.len()<h+(if d[9]==6{20}else{8}){return None}
     Some((d[9],u16::from_be_bytes([d[h],d[h+1]]),u16::from_be_bytes([d[h+2],d[h+3]])))
+}
+fn protected_service(d:&[u8])->bool{
+    if !matches!(d.get(9),Some(6|17)){return false}
+    flow(d).is_none_or(|(_,_,port)|matches!(port,135..=139|445|3389|5355|5985|5986))
 }
 fn port_allowed(d:&[u8],ports:&std::collections::BTreeSet<u16>)->bool{
     ports.is_empty() || flow(d).is_some_and(|(_,_,port)|ports.contains(&port))
@@ -117,11 +125,14 @@ async fn attach(router: Router, mut input: mpsc::Receiver<Vec<u8>>, id: u8) -> R
     });
     let stats=router.view.clone();
     tokio::spawn(async move {
-        while let Some(d) = input.recv().await {
+        let mut batch=Vec::with_capacity(32);
+        while input.recv_many(&mut batch,32).await>0 {
+          for d in batch.drain(..){
             if let Ok(mut p) = a.allocate_send_packet(d.len() as u16) {
                 p.bytes_mut().copy_from_slice(&d);
                 a.send_packet(p);
             } else { stats.lock().unwrap().injection_drops += 1; }
+          }
         }
     });
     let mut s = router.view.lock().unwrap();
@@ -242,6 +253,14 @@ async fn make_route(
         builder = builder.secret_key(id.clone());
     }else if let Some(device)=servers.device_key(i){
         builder=builder.secret_key(device);
+    }
+    // Keep a wildcard lane for roaming. Alternate lanes follow the OS preferred source.
+    if !host && i%2==1 {
+        if let Some(std::net::IpAddr::V4(ip))=link::source_ip(){
+            if !ip.is_loopback() && !ip.is_unspecified() && ip.octets()[..2]!=[10,186]{
+                builder=builder.bind_addr_v4(std::net::SocketAddrV4::new(ip,0));
+            }
+        }
     }
     let ep = builder.bind().await?;
     let e = ep.clone();
@@ -544,11 +563,11 @@ impl Router {
                 (s.policy.ports_for(s.devices.get(&my)).is_empty()||s.policy.ports_for(s.devices.get(&my)).contains(&remote)) && (proto!=6||d[h+13]&16!=0) &&
                     self.replies.lock().unwrap().get(&(via,proto,remote,local)).is_some_and(|t|t.elapsed().as_secs()<120)
             });
-            let reject=!s.blocked.is_empty() || (!s.devices.is_empty() && !s.devices.contains_key(&via)) ||
+            let reject=(self.opts.lock().unwrap().shield && protected_service(&d)) || !s.blocked.is_empty() || (!s.devices.is_empty() && !s.devices.contains_key(&via)) ||
                 (s.policy.isolated && !s.devices.get(&via).is_some_and(|id|s.policy.manager(id))
                     && !s.devices.get(&my).is_some_and(|id|s.policy.manager(id))) ||
                 (!port_allowed(&d,s.policy.ports_for(s.devices.get(&via)))&&!reply());
-            if reject {s.filtered+=1;return;}
+            if reject {s.filtered+=1;let now=crate::policy::now();let a=s.alerts.entry(via).or_default();if now.saturating_sub(a.0)>=60{*a=(now,0);}a.1=a.1.saturating_add(1);return;}
         }
         if dst==255 && via!=0 {
             if let Some(port)=link::discovery(&d) {
@@ -558,6 +577,10 @@ impl Router {
             }
         }
         if via != 0 && (dst == my || dst == 255) && d[15] != my {
+            if !self.host || dst==my {
+                if self.inject.try_send(d).is_err(){self.view.lock().unwrap().injection_drops+=1;}
+                return
+            }
             if self.inject.try_send(d.clone()).is_err() { self.view.lock().unwrap().injection_drops += 1; }
         }
         if (!self.host && via != 0) || dst == my {
@@ -576,10 +599,13 @@ impl Router {
         } else {
             vec![dst]
         };
-        for target in targets {
+        let mut frame=Some(d);
+        let count=targets.len();
+        for (index,target) in targets.into_iter().enumerate() {
+            let d=if index+1==count{frame.take().unwrap()}else{frame.as_ref().unwrap().clone()};
             if b.selected.contains_key(&target) && !b.silent(target) {
                 b.resume_recent(target,duplicate);
-                if !b.forward(target, d.clone(), duplicate) {
+                if !b.forward(target, d, duplicate) {
                     self.view.lock().unwrap().congested += 1;
                 }
             } else if (self.hub && b.directory.contains_key(&target)) || target == 1 || b.leases.contains_key(&target) {
@@ -605,6 +631,7 @@ impl Router {
             .since
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
         if sample {
+            s.notify=opts.notify;
             b.since = Some(Instant::now());
             s.routes.clear();
         }
@@ -926,13 +953,13 @@ async fn pump(
             let mut board=r.board.lock().unwrap();
             let hot=board.selected.get(&id)==Some(&i)||board.warming(id,i);
             let idle=board.activity.get(&id).unwrap_or(&started).elapsed()>=Duration::from_secs(3)
-                && h.ready && h.loss<2. && h.jitter<12. && last.elapsed()<Duration::from_millis(210);
+                && h.ready && h.loss<2. && h.jitter<12. && last.elapsed()<Duration::from_millis(740);
             if let Some(p)=board.lanes.get_mut(&(id,i)){if p.connection==tag {p.h.idle=idle;}}
             (hot,idle)
         };
         h.idle=idle;
         let period=if eco&&!hot{80}else{pulse_ms(&h,last.elapsed().as_millis() as u64,hot)};
-        let idle_ms=if eco{180}else{150};
+        let idle_ms=if eco{620}else{410};
         fast.reset_after(Duration::from_millis(if idle{idle_ms}else{period}));
         if idle && sent_at.elapsed()<Duration::from_millis(idle_ms-5){continue}
         if game_probe && sent_at.elapsed()<Duration::from_millis(period) {
@@ -942,6 +969,7 @@ async fn pump(
         game_probe=false;sent_at=Instant::now();
         nonce=nonce.wrapping_add(1);let mut data=vec![7];data.extend(nonce.to_be_bytes());emit(c,r,data)?;} frame=rx.recv()=>{
         let Some(d)=frame else{break};seq=seq.wrapping_add(1);tx+=d.len()as u64;
+        if h.idle{h.idle=false;fast.reset_immediately();}
         let size=link::part(c.max_datagram_size(),r.hub);
         for part in packets::sized_frames(&d,seq,size){
         let(data,extra)=enc.encode(&part,h.block);
@@ -1223,6 +1251,7 @@ if now_ip!=local_ip{
     let mut b=r.board.lock().unwrap();
     b.guard.warm.clear();
     b.guard.healthy.clear();
+    if i%2==1 && now_ip.is_some(){break;}
 }
 if p.ep.addr().relay_urls().next().is_some()||r.board.lock().unwrap().lanes.keys().any(|key|key.1==i){healthy=Instant::now();}
 else if healthy.elapsed().as_secs()>=16+2*i as u64{break;}
@@ -1292,7 +1321,7 @@ impl Network {
     }
     pub fn start(room: Room, options: Options) -> Result<Self, String> {
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(3)
+            .worker_threads(std::thread::available_parallelism().map_or(2,|n|(n.get()/2).clamp(2,6)))
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
@@ -1355,7 +1384,7 @@ async fn run(
     }
     let k=if r.hub {*blake3::keyed_hash(&k,b"luma-hub-v2").as_bytes()}else{k};
     let join = Arc::new(identity(&room, &k));
-    if !r.servers.urls.is_empty(){r.servers.device=Some(join.session);}
+    r.servers.device=Some(join.session);
     let routes = paths(k, r.host, online, r.view.clone(),&r.servers).await?;
     let endpoints: Vec<_> = routes.iter().map(|p| p.ep.clone()).collect();
     let _directory=r.hub.then(||hub::spawn(r.clone(),k,join.clone(),room.host));
@@ -1533,4 +1562,12 @@ fn isolated_guests_and_udp_replies(){
     r.view.lock().unwrap().policy.access.insert("owner".into(),[7777].into_iter().collect());
     r.route(pkt(1,2,50000,25565),1);assert!(rx.try_recv().is_err());
     r.route(pkt(1,2,50000,7777),1);assert!(rx.try_recv().is_ok());
+}
+
+#[test]
+fn windows_services_blocked(){
+    let mut d=[0u8;40]; d[0]=0x45;d[9]=6;
+    for port in [135u16,139,445,3389,5986]{d[22..24].copy_from_slice(&port.to_be_bytes());assert!(protected_service(&d));}
+    d[22..24].copy_from_slice(&25565u16.to_be_bytes());assert!(!protected_service(&d));
+    d[6]=32;assert!(protected_service(&d));
 }

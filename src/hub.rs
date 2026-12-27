@@ -116,7 +116,11 @@ async fn directory(r:Router,k:[u8;32],j:Arc<Join>,creator:bool){
             }
         }
         attempts.abort_all();
-        if found {let eco=r.opts.lock().unwrap().eco;sleep(Duration::from_secs(if eco{10}else{5})).await;continue}
+        if found {
+            let eco=r.opts.lock().unwrap().eco;
+            let quiet=r.board.lock().unwrap().activity.values().all(|t|t.elapsed().as_secs()>5);
+            sleep(Duration::from_secs(if eco{12}else if quiet{9}else{5})).await;continue
+        }
         if r.servers.directory.is_some(){
             let mut s=r.view.lock().unwrap();
             s.note="Координатор VPS недоступен · повтор подключения".into();

@@ -14,6 +14,7 @@ fn fast(d:&[u8])->bool{
 }
 pub(super) async fn schedule(r:Router,mut rx:mpsc::Receiver<Vec<u8>>){
     let (mut urgent,mut regular)=(VecDeque::new(),VecDeque::new());
+    let mut budget=0;
     while let Some(d)=rx.recv().await{
         for packet in std::iter::once(d).chain(std::iter::from_fn(||rx.try_recv().ok()).take(63)){
             if fast(&packet){urgent.push_back(packet)}else{regular.push_back(packet)}
@@ -21,7 +22,8 @@ pub(super) async fn schedule(r:Router,mut rx:mpsc::Receiver<Vec<u8>>){
         // No batching delay. Bulk traffic gets at least every fifth turn.
         while !urgent.is_empty()||!regular.is_empty(){
             for _ in 0..4 {if let Some(d)=urgent.pop_front(){r.route(d,0)}else{break}}
-            if let Some(d)=regular.pop_front(){r.route(d,0)}
+            if let Some(d)=regular.pop_front(){budget+=d.len();r.route(d,0)}
+            if budget>=65536{budget=0;sleep(Duration::from_millis(1)).await;}
         }
         tokio::task::yield_now().await;
     }

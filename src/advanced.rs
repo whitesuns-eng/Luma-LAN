@@ -10,6 +10,7 @@ pub struct Options {
     pub smart: bool,
     pub fec: bool,
     pub eco:bool,
+    pub shield:bool,pub notify:bool,pub relay:bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -19,12 +20,13 @@ impl Default for Options {
             burst:true,
             smooth: true,
             smart: true,
-            fec: true,eco:false,
+            fec: true,eco:false,shield:true,notify:true,relay:false,
         }
     }
 }
 #[derive(Default)]
 pub struct Panel {
+    lab:network::Lab,
     room: usize,
     peer: u8,
     relay_room:Option<usize>,
@@ -89,6 +91,7 @@ impl App {
             }
             ui.small(self.updates.status());
         });
+        self.panel.lab.ui(ui,self.prefs.advanced.duplicate);
         let o = &mut self.prefs.advanced;
         let mut changed=false;
         changed |= ui
@@ -105,6 +108,10 @@ impl App {
             .changed();
         changed |= ui.checkbox(&mut o.burst,"Burst Protection · защита на 5 с").changed();
         ui.small("При простое проверки реже. Резервные маршруты используют короткие пробы и периодически проверяются полным пакетом.");
+        changed|=ui.checkbox(&mut o.notify,"Уведомлять о подключении друзей").changed();
+        changed|=ui.checkbox(&mut o.shield,"Блокировать службы Windows в туннеле").changed();
+        changed|=ui.checkbox(&mut o.relay,"Резерв через доверенного участника").changed();
+        ui.small("Узел видит пересылаемые UDP-пакеты. Включай только в доверенных комнатах. Для пересылки нужны права владельца сети.");
         changed|=ui.checkbox(&mut o.eco,"Мобильная сеть · экономить трафик").changed();
         ui.small("Реже обновляет состав хаба и проверяет резерв. На стабильной линии приостанавливает FEC.");
         if changed {
@@ -168,6 +175,9 @@ impl App {
         let s = &states[&p.room];
         if let Some(net)=self.nets.get(&p.room){
             manage::controls(ui,&mut self.manage,&mut self.prefs.rooms[p.room],s,net,dirty);
+        }
+        for (id,(at,hits)) in &s.alerts{
+            if *hits>=10 && policy::now().saturating_sub(*at)<60{ui.colored_label(RED,format!("Участник .{id} · {hits} блокировок за минуту. Проверь правила."));}
         }
         let t=&s.traffic;
         if s.coordinator==255 {ui.small("Постоянный координатор · VPS");}else if s.coordinator!=0 {ui.small(format!("Координатор 10.186.{}.{} · игровые пакеты идут напрямую",s.subnet,s.coordinator));}

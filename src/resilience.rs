@@ -5,6 +5,7 @@ pub(super) struct Buffer {
     next: u64,
     pending: BTreeMap<u64, (Instant, Vec<u8>)>,
     jitter: f32,
+    transit:f32,
 }
 impl Buffer {
     pub(super) fn receive(&mut self, mut frame: Vec<u8>, smooth: bool) -> Vec<Vec<u8>> {
@@ -34,7 +35,7 @@ impl Buffer {
         let gap = n != self.next;
         self.jitter = (self.jitter * 0.94 + if gap { 4. } else { 0. }).min(32.);
         let hold = if smooth {
-            4 + (self.jitter as u64).min(11)
+            (3 + (self.jitter*0.55+self.transit*0.45) as u64).min(22)
         } else {
             0
         };
@@ -63,11 +64,13 @@ impl Router {
         let smooth = self.opts.lock().unwrap().smooth;
         let frames = {
             let mut b = self.board.lock().unwrap();
+            let transit=b.selected.get(&id).and_then(|i|b.lanes.get(&(id,*i))).map(|p|p.h.jitter).unwrap_or_default();
             let (prev, buf) = b.buffers.entry(id).or_default();
             if *prev != epoch {
                 *prev = epoch;
                 *buf = Buffer::default();
             }
+            buf.transit=0.75*buf.transit+0.25*transit;
             let frames=buf.receive(d, smooth);
             if !frames.is_empty() {
                 if let Some(last)=b.guard.arrivals.insert(id,Instant::now()){
@@ -98,14 +101,14 @@ impl Router {
 }
 impl Board {
     fn limit(p: &Path) -> u64 {
-        if p.h.idle {return 240;}
+        if p.h.idle {return 760;}
         (45 + p.h.rtt.saturating_sub(50)/4 + (p.h.jitter as u64).min(50)*2).min(220)
     }
     pub(super) fn stale(p: &Path) -> bool {
         p.ack.elapsed().as_millis() >= Self::limit(p) as u128
     }
     pub(super) fn silent(&self,id:u8)->bool {
-        !self.lanes.iter().any(|(&(who,_),p)|who==id&&p.h.ready&&!p.tx.is_closed()&&p.ack.elapsed()<Duration::from_millis(250))
+        !self.lanes.iter().any(|(&(who,_),p)|who==id&&p.h.ready&&!p.tx.is_closed()&&p.ack.elapsed()<Duration::from_millis(if p.h.idle{760}else{250}))
     }
     // Never replay a long outage. Only retain recent unfragmented unicast UDP.
     pub(super) fn hold_recent(&mut self,id:u8,d:&[u8]){
@@ -128,7 +131,7 @@ impl Board {
         let primary=current.and_then(|i|self.lanes.get(&(id,i)).map(|p|(i,p)));
         // Hand off to a confirmed warm path before the watchdog retires the primary.
         let early=primary.is_some_and(|(i,p)|!p.h.idle && !self.guard.pins.contains_key(&id)
-            && p.ack.elapsed().as_millis()>=u128::from((p.h.rtt/2+20+(p.h.jitter as u64)).clamp(35,150))
+            && p.ack.elapsed().as_millis()>=u128::from((p.h.rtt/3+10+(p.h.jitter as u64)).clamp(20,150))
             && self.guard.spare.get(&id).is_some_and(|&j|j!=i && self.lanes.get(&(id,j)).is_some_and(|a|
                a.h.ready&&a.ack.elapsed().as_millis()<25&&a.tx.capacity()>=96&&!a.tx.is_closed())));
         let preferred=primary.filter(|(_,p)| p.h.ready&&!Self::stale(p)&&!p.tx.is_closed()&&p.tx.capacity()>=64);
@@ -150,21 +153,24 @@ impl Board {
         }
         let Some(path)=self.lanes.get(&(id,i)) else {return false;};
         let age = path.ack.elapsed().as_millis();
-        let deadline=if path.h.idle {180} else {30+(path.h.jitter as u128).min(25)};
+        let deadline=if path.h.idle {520} else {30+(path.h.jitter as u128).min(25)};
         let risk = age >= deadline || path.h.loss >= 3. || path.h.jitter >= 20.;
         let window = self.protect.entry(id).or_insert(None);
         if risk && window.is_none_or(|t| t.elapsed().as_secs() >= 6) {
             *window = Some(Instant::now());
         }
         let mirror =
-            duplicate && (self.guard.active(id) || age >= deadline || window.is_some_and(|t| t.elapsed().as_millis() < 850));
+            duplicate && (d.len()<=96 || (d.len()<=768&&d.get(9)==Some(&17))) && (self.guard.active(id) || age >= deadline || window.is_some_and(|t| t.elapsed().as_millis() < 850));
         let counter = self.numbers.entry(id).or_default();
         *counter += 1;
         let mut packet = Vec::with_capacity(d.len() + 12);
         packet.extend(counter.to_be_bytes());
         packet.extend(self.origin.to_be_bytes());
         packet.extend(d);
-        let sent = path.tx.try_send(packet.clone()).is_ok();
+        let packet=if !mirror{
+            match path.tx.try_send(packet){Ok(())=>return true,Err(e)=>e.into_inner()}
+        }else{packet};
+        let sent=mirror && path.tx.try_send(packet.clone()).is_ok();
         if mirror || !sent {
             let severe=duplicate && (path.h.loss>=8. || path.h.jitter>=35. || (age>=100 && !Self::stale(path)));
             let mut delivered=sent;

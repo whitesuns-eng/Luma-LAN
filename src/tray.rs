@@ -213,3 +213,17 @@ fn tray_lifecycle() {
         assert_eq!(IsWindow(h), 0);
     }
 }
+
+pub fn message(text:&str){
+    // Use the app's registered tray icon and fixed-size, NUL-terminated buffers.
+    unsafe{
+        let h=FindWindowW(null(),w!("Luma LAN"));
+        if h.is_null() || GetPropW(h,TAG).is_null(){return}
+        let mut d:NOTIFYICONDATAW=std::mem::zeroed();
+        d.cbSize=std::mem::size_of_val(&d) as u32;d.hWnd=h;d.uID=ID as u32;
+        d.uFlags=NIF_INFO;d.dwInfoFlags=NIIF_INFO;
+        for (a,b) in d.szInfoTitle.iter_mut().zip("Luma LAN".encode_utf16()){*a=b;}
+        for (a,b) in d.szInfo.iter_mut().zip(text.encode_utf16().take(254)){*a=b;}
+        Shell_NotifyIconW(NIM_MODIFY,&d);
+    }
+}

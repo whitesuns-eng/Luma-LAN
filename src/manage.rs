@@ -40,7 +40,7 @@ pub(super) fn observe(p:&mut Panel,r:&mut Room,s:&Status)->bool{
     if *prev==live{return dirty}
     let t=policy::now();
     for (id,name) in prev.iter(){if live.get(id)!=Some(name){r.events.push(format!("{t}  − {name}"));}}
-    for (id,name) in &live{if prev.get(id)!=Some(name){r.events.push(format!("{t}  + {name}"));}}
+    for (id,name) in &live{if prev.get(id)!=Some(name){if s.notify{tray::message(&format!("{} · подключился {}",r.name,name));}r.events.push(format!("{t}  + {name}"));}}
     let n=r.events.len().saturating_sub(150);r.events.drain(..n);*prev=live;true
 }
 fn qr(ui:&mut egui::Ui,text:&str){
@@ -121,6 +121,11 @@ pub(super) fn controls(ui:&mut egui::Ui,p:&mut Panel,r:&mut Room,s:&Status,net:&
                     ui.monospace(id);
                     if ui.button("Копировать отпечаток").clicked(){ui.ctx().copy_text(id.clone());}
                     if owner{
+                        let bits=rules.rights.get(id).copied().unwrap_or_default();
+                        for (mask,label) in [(1,"Отправка файлов"),(2,"Ретрансляция")]{
+                            let mut yes=bits&mask!=0;
+                            if ui.checkbox(&mut yes,label).changed(){op=Some(Op::Rights(id.clone(),bits^mask));}
+                        }
                         let custom=p.custom.entry(id.clone()).or_insert_with(||rules.access.get(id).into_iter().flatten().map(u16::to_string).collect::<Vec<_>>().join(","));
                         ui.small("Входящие порты от участника вместо общих · пусто для сброса");
                         ui.text_edit_singleline(custom);
@@ -152,11 +157,11 @@ pub(super) fn controls(ui:&mut egui::Ui,p:&mut Panel,r:&mut Room,s:&Status,net:&
         if let Some(action)=op{p.confirm=Some(action);p.message.clear();}
         if let Some(action)=p.confirm.clone(){
             let description=match &action{
-                Op::Issue(..)=>"Создать пропуск",Op::Redeem(_)=>"Использовать",Op::Access(..)=>"Изменить порты",
+                Op::Rights(..)=>"Изменить права",Op::Issue(..)=>"Создать пропуск",Op::Redeem(_)=>"Использовать",Op::Access(..)=>"Изменить порты",
                 Op::Ban(_)=>"Заблокировать",Op::Approve(_)=>"Одобрить",Op::Transfer(_)=>"Передать права владельца",
                 Op::Admin(_)=>"Изменить роль",Op::Restore(_)=>"Разблокировать",Op::Kick(_)=>"Исключить",Op::Rules(..)=>"Применить фильтр и правила входа",
             };
-            let target=match &action{Op::Access(t,_)=>t.as_str(),Op::Issue(..)|Op::Redeem(_)|Op::Rules(..)=>"",Op::Ban(t)|Op::Approve(t)|Op::Transfer(t)|Op::Admin(t)|Op::Restore(t)|Op::Kick(t)=>t.as_str()};
+            let target=match &action{Op::Rights(t,_)|Op::Access(t,_)=>t.as_str(),Op::Issue(..)|Op::Redeem(_)|Op::Rules(..)=>"",Op::Ban(t)|Op::Approve(t)|Op::Transfer(t)|Op::Admin(t)|Op::Restore(t)|Op::Kick(t)=>t.as_str()};
             ui.label(format!("{description} {}?",target.get(..12).unwrap_or("")));
             ui.horizontal(|ui|{
                 if ui.button("Подтвердить").clicked(){
