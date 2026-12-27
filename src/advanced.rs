@@ -26,7 +26,7 @@ impl Default for Options {
 }
 #[derive(Default)]
 pub struct Panel {
-    lab:network::Lab,
+    lab:network::Lab,file_path:String,
     room: usize,
     peer: u8,
     relay_room:Option<usize>,
@@ -174,11 +174,13 @@ impl App {
             });
         let s = &states[&p.room];
         if let Some(net)=self.nets.get(&p.room){
+            net.file_ui(ui,p.peer,&mut p.file_path);
             manage::controls(ui,&mut self.manage,&mut self.prefs.rooms[p.room],s,net,dirty);
         }
         for (id,(at,hits)) in &s.alerts{
             if *hits>=10 && policy::now().saturating_sub(*at)<60{ui.colored_label(RED,format!("Участник .{id} · {hits} блокировок за минуту. Проверь правила."));}
         }
+        if s.relayed>0{ui.label(format!("Резерв через участников · {} пакетов · последний узел .{}",s.relayed,s.last_relay));}
         let t=&s.traffic;
         if s.coordinator==255 {ui.small("Постоянный координатор · VPS");}else if s.coordinator!=0 {ui.small(format!("Координатор 10.186.{}.{} · игровые пакеты идут напрямую",s.subnet,s.coordinator));}
         ui.small(format!("Smart MTU · фрагмент {} Б   /   смен сети {}",s.mtu,s.roams));

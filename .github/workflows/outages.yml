@@ -1,8 +1,8 @@
-name: Compare 1.5.1 and 1.6.0 routing and traffic
+name: Compare 1.6.0 and 1.7.0 routing and traffic
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'preview/1.6']
+    branches: [main, 'preview/1.7']
     paths: ['.github/workflows/outages.yml', '.github/bench/**']
 permissions:
   contents: read
@@ -13,14 +13,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['1.5.1','1.6.0']
+        version: ['1.6.0','1.7.0']
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ matrix.version == '1.5.1' && 'v1.5.1' || github.sha }}
+          ref: ${{ matrix.version == '1.6.0' && 'd97612b9b890f3ce007c681d663da4bdf16192be' || github.sha }}
           path: candidate
           persist-credentials: false
       - name: Compare routing using virtual time

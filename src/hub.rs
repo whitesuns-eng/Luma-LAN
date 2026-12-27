@@ -22,7 +22,22 @@ fn apply(r:&Router,s:&Snapshot,token:[u8;32])->Res<()>{
     b.directory=s.members.iter().filter(|(who,e)|**who==id || !s.policy.isolated || own || s.policy.manager(&hex(&e.token))).map(|(&id,e)|(id,(e.name.clone(),e.keys.clone(),0))).collect();
     let mut v=r.view.lock().unwrap();
     v.blocked.clear();
-    let devices=s.members.iter().map(|(&id,e)|(id,hex(&e.token))).collect();
+    let mut devices:BTreeMap<u8,String>=s.members.iter().map(|(&id,e)|(id,hex(&e.token))).collect();
+    if r.servers.directory.is_none() {
+        for (&slot,e) in &s.members {
+            if slot!=id && b.directory.contains_key(&slot) && s.policy.leases.get(&hex(&e.token))==Some(&slot){
+                v.cache.insert(slot,(hex(&e.token),e.name.clone(),e.keys.clone()));
+            }
+        }
+        v.cache.retain(|slot,(key,_,_)|*slot!=id && s.policy.leases.get(key)==Some(slot) && s.policy.permits(key)
+            && (!s.policy.isolated || own || s.policy.manager(key)));
+        for (&slot,(key,name,keys)) in &v.cache{
+            if !s.members.contains_key(&slot){
+                b.directory.insert(slot,(name.clone(),keys.clone(),0));
+                devices.insert(slot,key.clone());
+            }
+        }
+    }
     if v.devices!=devices || v.policy.rev!=s.policy.rev{r.replies.lock().unwrap().clear();}
     v.devices=devices;
     v.policy=s.policy.clone();
@@ -81,6 +96,14 @@ async fn directory(r:Router,k:[u8;32],j:Arc<Join>,creator:bool){
         let (my,eligible)={let b=r.board.lock().unwrap();(b.member,elected(&b))};
         let hello=Hello{proof:proof(&k),preferred:if my!=0{my}else if creator{1}else{j.preferred},
             entry:Entry{token,name:j.nick.clone(),keys:routes.iter().map(|(&i,(ep,_))|(i,ep.id())).collect()}};
+        if my==0 && r.servers.directory.is_none() && !snapshot.policy.owner.is_empty() && r.view.lock().unwrap().blocked.is_empty(){
+            let me=hex(&token);
+            if let Some(&slot)=snapshot.policy.leases.get(&me).filter(|&&slot|(1..=254).contains(&slot)&&snapshot.policy.permits(&me)){
+                let mut local=snapshot.clone();
+                local.members.insert(slot,hello.entry.clone());
+                let _=apply(&r,&local,token);
+            }
+        }
         let command=r.view.lock().unwrap().command.clone();
         let step_down={let mut s=r.view.lock().unwrap();std::mem::take(&mut s.yield_to_peer)};
         if leader.is_some() && step_down {
@@ -156,6 +179,22 @@ pub(super) fn spawn(r:Router,k:[u8;32],join:Arc<Join>,creator:bool)->Monitor{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn known_devices_survive_split_but_not_revocation(){
+        let r=node(1).0;
+        let mut state=Snapshot::default();
+        for i in [1u8,2]{
+            let e=Entry{token:[i;32],name:format!("p{i}"),keys:BTreeMap::from([(0,SecretKey::from_bytes(&[i;32]).public())])};
+            state.policy.leases.insert(hex(&e.token),i);
+            state.members.insert(i,e);
+        }
+        apply(&r,&state,[1;32]).unwrap();
+        state.members.remove(&2);apply(&r,&state,[1;32]).unwrap();
+        assert!(r.board.lock().unwrap().directory.contains_key(&2));
+        state.policy.banned.insert(hex(&[2;32]),"blocked".into());
+        apply(&r,&state,[1;32]).unwrap();
+        assert!(!r.board.lock().unwrap().directory.contains_key(&2));
+    }
     async fn local()->Endpoint{
         Endpoint::builder().clear_discovery().relay_mode(RelayMode::Disabled)
             .bind_addr_v4("127.0.0.1:0".parse().unwrap()).alpns(vec![ALPN.to_vec()]).bind().await.unwrap()
@@ -183,6 +222,55 @@ mod tests{
     fn udp(from:u8,to:u8)->Vec<u8>{
         let mut p=vec![0;64];p[0]=0x45;p[3]=64;p[9]=17;
         p[12..20].copy_from_slice(&[10,186,9,from,10,186,9,to]);p[22..24].copy_from_slice(&27015u16.to_be_bytes());p[25]=44;p
+    }
+    #[tokio::test(flavor="multi_thread",worker_threads=3)]
+    async fn file_and_trusted_hop(){
+        timeout(Duration::from_secs(22),async{
+            let(mut a,_ar)=node(1);let (b,_br)=node(2);let (c,mut cr)=node(3);
+            a.seed=[8;32];
+            let public=crate::policy::public(&a.seed);
+            let (ea,eb,ec)=(local().await,local().await,local().await);
+            let mut first=Registry::default();
+            first.snapshot.policy.owner=hex(&[2;32]);
+            first.snapshot.policy.rights.insert(hex(&public),1);
+            for (id,e) in [(1,&ea),(2,&eb),(3,&ec)]{
+                let mut h=hello(id,e);if id==1{h.entry.token=public;}
+                first.join(h,&[9;32]).unwrap();
+            }
+            first.snapshot.leader=2;
+            for (key,r) in [(public,&a),([2;32],&b),([3;32],&c)]{
+                apply(r,&first.snapshot,key).unwrap();r.opts.lock().unwrap().relay=true;
+            }
+            let mut jobs=tokio::task::JoinSet::new();
+            link_pair(&ea,&eb,a.clone(),b.clone(),&mut jobs).await;
+            link_pair(&eb,&ec,b.clone(),c.clone(),&mut jobs).await;
+            for r in [a.clone(),b.clone(),c.clone()] {
+                jobs.spawn(async move{loop{r.maintenance();sleep(Duration::from_millis(10)).await;}});
+            }
+            while b.board.lock().unwrap().selected.len()!=2||a.board.lock().unwrap().selected.is_empty(){sleep(Duration::from_millis(25)).await;}
+            let conn=a.files.lock().unwrap().links[&(2,0)].clone();
+            let src=std::env::temp_dir().join(crate::device::code());
+            fs::write(&src,vec![77u8;65536]).unwrap();
+            let job=tokio::spawn(transfer::send_file(conn,src.clone(),a.view.clone()));
+            loop{
+                let offer=b.files.lock().unwrap().inbox.take();
+                if let Some((_,tx))=offer{assert!(!job.is_finished());tx.send(true).unwrap();break}
+                sleep(Duration::from_millis(15)).await;
+            }
+            job.await.unwrap().unwrap();
+            let note=b.files.lock().unwrap().note.clone();
+            let dest=PathBuf::from(note.strip_prefix("Сохранено: ").unwrap());
+            assert!(dest.starts_with(std::env::temp_dir().join("LumaTestReceived")));
+            assert_eq!(fs::read(&dest).unwrap(),fs::read(&src).unwrap());
+            fs::remove_file(dest).unwrap();fs::remove_file(src).unwrap();
+            loop{
+                a.route(udp(1,3),0);
+                if let Ok(Some(packet))=timeout(Duration::from_millis(150),cr.recv()).await{
+                    assert_eq!(packet,udp(1,3));break
+                }
+            }
+            assert!(b.view.lock().unwrap().relayed>0);
+        }).await.unwrap()
     }
     #[tokio::test(flavor="multi_thread",worker_threads=3)]
     async fn hub_creator_exit(){

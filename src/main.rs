@@ -23,6 +23,7 @@ const GREEN: C = RED;
 const DIM: C = C::from_rgb(92, 92, 89);
 #[derive(Default, Serialize, Deserialize, Clone)]
 struct Room {
+    #[serde(default)] cache:network::PeerCache,
     #[serde(default)] ticket:String,
     #[serde(default)] seen:BTreeMap<String,(String,u64)>,
     #[serde(default)] policy:policy::Policy,
@@ -295,7 +296,7 @@ impl App {
                 || old.name != self.room.name
                 || old.host != self.room.host
             {
-                self.room.seen.clear();self.room.history.clear();
+                self.room.cache.clear();self.room.seen.clear();self.room.history.clear();
                 self.room.preferred = 0;
             }
             if old.name!=self.room.name {self.room.ticket.clear();self.room.policy=Default::default();self.room.aliases.clear();}
@@ -798,6 +799,7 @@ impl eframe::App for App {
             .collect();
         for (&i, s) in &states {
             let room = &mut self.prefs.rooms[i];
+            if s.blocked.is_empty() && s.coordinator!=0 && s.cache!=room.cache {room.cache=s.cache.clone();dirty=true;}
             if !s.policy.owner.is_empty() && s.policy!=room.policy {
                 room.policy=s.policy.clone();dirty=true;
             }
@@ -982,6 +984,7 @@ fn main() -> eframe::Result {
     if tray::existing() {
         return Ok(());
     }
+    if updater::startup(){return Ok(())}
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_icon(egui::IconData {

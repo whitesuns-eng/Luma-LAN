@@ -1,5 +1,7 @@
 #[path = "resilience.rs"]
 mod resilience;
+#[path="peer_relay.rs"] mod peer_relay;
+#[path="transfer.rs"] mod transfer;
 #[path="lab.rs"] mod lab;
 pub(crate) use lab::Lab;
 #[path="hub.rs"] mod hub;
@@ -32,6 +34,8 @@ pub struct Peer {
 }
 #[derive(Default, Clone)]
 pub struct Status {
+    pub relayed:u64,pub last_relay:u8,
+    pub cache:PeerCache,
     pub notify:bool,
     pub alerts:BTreeMap<u8,(u64,u32)>,
     pub reassign:Option<u8>,pub yield_to_peer:bool,
@@ -346,6 +350,7 @@ use iroh::{EndpointId, Watcher, endpoint::ConnectionType};
 const REG: [&str; 4] = ["A", "B", "C", "D"];
 type Port = mpsc::Sender<Vec<u8>>;
 type Lane = (u8, usize);
+pub(super) type PeerCache=BTreeMap<u8,(String,String,BTreeMap<usize,EndpointId>)>;
 type Directory = BTreeMap<u8, (String, BTreeMap<usize, EndpointId>, u32)>;
 #[derive(Default, Clone)]
 pub struct Report {
@@ -498,6 +503,8 @@ fn event(s: &mut Status, text: String) {
 }
 #[derive(Clone)]
 struct Router {
+    relay:Arc<Mutex<peer_relay::RelayState>>,
+    files:Arc<Mutex<transfer::Files>>,
     replies:Arc<Mutex<BTreeMap<(u8,u8,u16,u16),Instant>>>,
     seed:[u8;32],
     servers:Servers,
@@ -512,7 +519,7 @@ struct Router {
 impl Router {
     fn new(host: bool, nick: String, v: View, inject: Port, opts: Arc<Mutex<Options>>) -> Self {
         Self {
-            host,
+            host,files:Default::default(),relay:Default::default(),
             replies:Default::default(),seed:[0;32],servers:Servers::default(),hub:false,local:Default::default(),
             view: v,
             board: Arc::new(Mutex::new(Board {
@@ -603,6 +610,7 @@ impl Router {
         let count=targets.len();
         for (index,target) in targets.into_iter().enumerate() {
             let d=if index+1==count{frame.take().unwrap()}else{frame.as_ref().unwrap().clone()};
+            if self.hub && via==0 && dst!=255 && b.backups(target,usize::MAX)[0].is_none() && self.via_peer(&b,target,&d){continue}
             if b.selected.contains_key(&target) && !b.silent(target) {
                 b.resume_recent(target,duplicate);
                 if !b.forward(target, d, duplicate) {
@@ -864,12 +872,17 @@ async fn channel(
             }
         }))
     };
+    if r.hub {
+        r.files.lock().unwrap().links.insert((id,i),c.clone());
+        tokio::spawn(transfer::receive_loop(c.clone(),r.clone(),id,i));
+    }
     let result = pump(&ep, &c, &r, id, i, tag, rx).await;
     drop(supervisor);
     {
         let mut b = r.board.lock().unwrap();
         if b.lanes.get(&(id, i)).is_some_and(|p| p.connection == tag) {
             b.lanes.remove(&(id, i));
+            r.files.lock().unwrap().links.remove(&(id,i));
             b.guard.healthy.remove(&(id,i));b.guard.warm.remove(&(id,i));
             b.guard.note(id,format!("closed {}",REG[i]));
             if let Some(lease) = b.leases.get_mut(&id) {
@@ -997,6 +1010,7 @@ async fn pump(
         if data.len()<5{continue}
         let num=u32::from_be_bytes(data[1..5].try_into()?);
         match data[0]{
+        17..=19 if r.hub=>r.relay_in(id,&data),
         16 if data.len()==37 && r.hub && r.servers.directory.is_none()=>{
             let mut s=r.view.lock().unwrap();
             let same=data[5..]==s.policy.same_rules_tag();
@@ -1076,7 +1090,8 @@ async fn pump(
         recovered=dec.recovered;tx=0;received=0;overhead=0;
         }
         ping=ping.wrapping_add(1);probes.push_back((ping,false));if probes.len()>62{probes.pop_front();}
-        if ping%10==0 && i==0 && r.hub && r.servers.directory.is_none(){
+        if ping%6==0 && r.hub{r.announce(c,id,i);}
+        if ping%10==0 && r.hub && r.servers.directory.is_none(){
             let rev={let s=r.view.lock().unwrap();(s.my>0&&s.my==s.coordinator).then(||s.policy.same_rules_tag())};
             if let Some(rev)=rev{let mut msg=b"\x10LL16".to_vec();msg.extend(rev);emit(c,r,msg)?;}
         }
@@ -1291,6 +1306,7 @@ Err(_)=>sleep(Duration::from_secs(4)).await,
     }
 }
 pub struct Network {
+    files:Arc<Mutex<transfer::Files>>,
     pub view: View,
     pub online: Arc<AtomicU8>,
     opts: Arc<Mutex<Options>>,
@@ -1341,9 +1357,10 @@ impl Network {
         r.hub=true;
         r.seed=crate::policy::device_seed(&room.identity);
         view.lock().unwrap().policy=room.policy.clone();
+        if room.directory_id.is_empty(){view.lock().unwrap().cache=room.cache.clone();}
         if !room.ticket.is_empty(){view.lock().unwrap().command=Some(crate::policy::Request{rev:0,op:crate::policy::Op::Redeem(room.ticket.clone())});}
         r.servers=servers;
-        let board = r.board.clone();
+        let board = r.board.clone();let files=r.files.clone();
         let (s, o) = (view.clone(), online.clone());
         rt.spawn(async move {
             if let Err(e) = run(room, r, o, incoming).await {
@@ -1354,7 +1371,7 @@ impl Network {
             }
         });
         Ok(Self {
-            rt: Some(rt),
+            rt: Some(rt),files,
             view,
             online,
             opts,

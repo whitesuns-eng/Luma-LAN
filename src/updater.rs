@@ -13,7 +13,7 @@ type ResultT<T>=Result<T,&'static str>;
 struct Release { tag_name:String, draft:bool, prerelease:bool, assets:Vec<Asset> }
 #[derive(Deserialize)]
 struct Asset { name:String, size:usize, digest:Option<String>, state:String, browser_download_url:String }
-struct Package { version:String, data:Vec<u8>, digest:String }
+struct Package { previous:Vec<u8>, version:String, data:Vec<u8>, digest:String }
 fn version(s:&str)->Option<[u32;3]> {
     let mut nums=[0;3];
     let mut parts=s.split('.');
@@ -168,7 +168,17 @@ async fn package(c:&reqwest::Client,version:String,a:Asset,url:&str,progress:&Pr
     let data=resume(c,url,a.size,progress).await?;
     validate(&data,&digest)?;
     verify_update(public,&version,&data,&signature)?;
-    Ok(Package{version,data,digest})
+    let mut previous=Vec::new();
+    if version!=VERSION{
+        let prior=format!("LumaLAN-{VERSION}-windows-x64.exe.sig");
+        let prior_url=if url.starts_with(ROOT){format!("{ROOT}/v{VERSION}/{prior}")}else{format!("{}/{prior}",url.rsplit_once('/').unwrap().0)};
+        if let Ok(sig)=fetch(c,&prior_url,64,"Подпись предыдущей версии",None).await{
+            if let Some(old)=std::env::current_exe().ok().and_then(|f|fs::read(f).ok()){
+                if verify_update(public,VERSION,&old,&sig).is_ok(){previous=sig;}
+            }
+        }
+    }
+    Ok(Package{version,data,digest,previous})
 }
 async fn mirror_package(c:&reqwest::Client,base:&str,current:&str,progress:&Progress)->Result<Option<Package>,Failure>{
     let Some((v,a))=source(c,&format!("{base}/version.json"),"VPS",current).await? else{return Ok(None)};
@@ -195,6 +205,7 @@ async fn configured(progress:Progress,mirror:String,repair:bool)->Result<Option<
         (other,None)=>other?
     };
     if result.as_ref().is_some_and(|p|version(&p.version)<version(VERSION)){return Err("Откат на старый релиз запрещён".into())}
+    if !repair && result.as_ref().is_some_and(|p|failed_build(&p.digest)){return Err("Проблемная сборка пропущена после отката".into())}
     Ok(result)
 }
 async fn check(current:&str,progress:Progress)->Result<Option<Package>,Failure>{
@@ -252,8 +263,83 @@ fn swap_checked(exe:&Path,p:&Package,verify:impl FnOnce(&Path)->bool)->ResultT<P
     result.map(|_|backup)
 }
 
+// An install receipt is tied to this executable, its hash and the previous signed image.
+// Renames advance the startup counter without writing through an existing filesystem link.
+#[derive(Serialize,Deserialize)]
+struct Receipt{old:String,new:String,backup:String,digest:String,signature:Vec<u8>}
+fn marker(exe:&Path,n:u8)->PathBuf{
+    exe.with_extension(format!("luma-boot-{n}"))
+}
+fn acknowledge(exe:&Path){
+    for n in 0..=2{let _=fs::remove_file(marker(exe,n));}
+}
+fn arm(exe:&Path,backup:&Path,p:&Package)->io::Result<()>{
+    if p.previous.len()!=64||p.version==VERSION{return Ok(())}
+    let receipt=Receipt{old:VERSION.into(),new:p.version.clone(),digest:p.digest.clone(),
+        backup:backup.file_name().unwrap().to_string_lossy().to_string(),signature:p.previous.clone()};
+    let raw=profile::protect(serde_json::to_vec(&receipt)?,true)?;
+    let mut f=fs::OpenOptions::new().create_new(true).write(true).open(marker(exe,0))?;
+    f.write_all(&raw)?;f.sync_all()
+}
+fn boot(exe:&Path,public:&str,current:&str)->Option<bool>{
+    let n=(0..=2).rev().find(|&n|marker(exe,n).is_file())?;
+    let path=marker(exe,n);
+    if fs::metadata(&path).ok()?.len()>8192{return None}
+    let r:Receipt=serde_json::from_slice(&profile::protect(fs::read(&path).ok()?,false).ok()?).ok()?;
+    if r.new!=current||version(&r.old)?>=version(current)?||hash(&fs::read(exe).ok()?)!=r.digest{return None}
+    let id=r.backup.strip_prefix(&format!("LumaLAN-{}-",r.old))?.strip_suffix(".bak")?;
+    if id.len()!=8||!id.bytes().all(|c|c.is_ascii_hexdigit()){return None}
+    if n<2 {move_new(&path,&marker(exe,n+1)).ok()?;return Some(false)}
+    let backup=exe.with_file_name(&r.backup);
+    if fs::metadata(&backup).ok()?.len()>MAX as u64{return None}
+    let data=fs::read(&backup).ok()?;
+    verify_update(public,&r.old,&data,&r.signature).ok()?;
+    let digest=hash(&data);
+    install(exe,&Package{data,digest,version:r.old,previous:vec![]}).ok()?;
+    let _=fs::remove_file(exe.with_extension("luma-failed"));
+    let _=move_new(&path,&exe.with_extension("luma-failed"));
+    Some(true)
+}
+fn failed_build(digest:&str)->bool{
+    let Ok(exe)=std::env::current_exe() else{return false};
+    let path=exe.with_extension("luma-failed");
+    if !fs::metadata(&path).is_ok_and(|v|v.len()<=8192){return false}
+    fs::read(path).ok().and_then(|b|profile::protect(b,false).ok())
+        .and_then(|data|serde_json::from_slice::<Receipt>(&data).ok()).is_some_and(|r|r.digest==digest)
+}
+pub fn startup()->bool{
+    let Ok(exe)=std::env::current_exe() else{return false};
+    if boot(&exe,option_env!("LUMA_SIGNING_PUBLIC_KEY").unwrap_or(""),VERSION)!=Some(true){return false}
+    unsafe{windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(std::ptr::null_mut(),
+        windows_sys::core::w!("После двух неудачных запусков восстановлена подписанная версия. Запусти Luma LAN снова."),
+        windows_sys::core::w!("Luma LAN"),0);}
+    true
+}
+#[test]
+fn signed_crash_recovery(){
+    use ring::signature::KeyPair;
+    let dir=std::env::temp_dir().join(device::code());
+    fs::create_dir(&dir).unwrap();
+    let exe=dir.join("LumaLAN.exe");
+    let old=fs::read(std::env::current_exe().unwrap()).unwrap();
+    let mut data=old.clone();data.push(0);
+    let key=crate::policy::device_key(&[70;32]);
+    let public=crate::policy::hex(key.public_key().as_ref());
+    let sig=key.sign(format!("LumaLAN-{VERSION}-windows-x64.exe\n{}",hash(&old)).as_bytes());
+    fs::write(&exe,&old).unwrap();
+    let p=Package{version:"99.0.0".into(),digest:hash(&data),data,previous:sig.as_ref().to_vec()};
+    let backup=install(&exe,&p).unwrap();arm(&exe,&backup,&p).unwrap();
+    for _ in 0..2{assert_eq!(boot(&exe,&public,"99.0.0"),Some(false));}
+    assert_eq!(boot(&exe,"","99.0.0"),None);
+    assert_eq!(boot(&exe,&public,"99.0.0"),Some(true));
+    assert_eq!(hash(&fs::read(&exe).unwrap()),hash(&old));
+    for f in fs::read_dir(&dir).unwrap(){fs::remove_file(f.unwrap().path()).unwrap();}
+    fs::remove_dir(dir).unwrap();
+}
+
 #[derive(Default)]
 pub struct Updater{
+    started:Option<Instant>,acknowledged:bool,
     pub mirror:String,
     next:Option<Instant>,
     progress:Progress,
@@ -299,6 +385,10 @@ impl Updater{
         }
     }
     pub fn tick(&mut self,disabled:bool){
+        if !self.acknowledged && self.started.get_or_insert_with(Instant::now).elapsed()>=Duration::from_secs(30){
+            if let Ok(exe)=std::env::current_exe(){acknowledge(&exe);}
+            self.acknowledged=true;
+        }
         self.receive();
         if !disabled && self.ready.is_none() && self.next.is_none_or(|t|t<=Instant::now()){self.start(false);}
     }
@@ -334,9 +424,14 @@ impl Updater{
         changed
     }
     pub fn finish(&mut self){
+        if !std::thread::panicking(){if let Ok(exe)=std::env::current_exe(){acknowledge(&exe);}}else{return}
         self.receive();
         let Some(p)=self.ready.take() else{return};
-        let result=std::env::current_exe().map_err(|_|"Неизвестная папка приложения").and_then(|exe|install(&exe,&p));
+        let result=std::env::current_exe().map_err(|_|"Неизвестная папка приложения").and_then(|exe|{
+            let backup=install(&exe,&p)?;
+            arm(&exe,&backup,&p).map_err(|_|"Обновление установлено без контроля запуска")?;
+            Ok(backup)
+        });
         if let Err(e)=result {
             use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW,MB_ICONWARNING,MB_OK};
             let msg:Vec<u16>=format!("Обновление не установлено. {e}\0").encode_utf16().collect();
@@ -460,7 +555,7 @@ mod tests{
         let exe=dir.join("LumaLAN.exe");
         fs::write(&exe,b"previous").unwrap();
         let data=fs::read(std::env::current_exe().unwrap()).unwrap();
-        let mut package=Package{version:"9.0.0".into(),digest:hash(b"wrong"),data};
+        let mut package=Package{previous:vec![],version:"9.0.0".into(),digest:hash(b"wrong"),data};
         assert!(install(&exe,&package).is_err());
         assert_eq!(fs::read(&exe).unwrap(),b"previous");
         package.digest=hash(&package.data);
@@ -479,7 +574,7 @@ mod tests{
         let exe=std::env::current_exe().unwrap();
         assert_eq!(exe.file_name().unwrap(),"swap-test.exe");
         let data=fs::read(&exe).unwrap();
-        let p=Package{version:"9.0.0".into(),digest:hash(&data),data};
+        let p=Package{previous:vec![],version:"9.0.0".into(),digest:hash(&data),data};
         let backup=install(&exe,&p).unwrap();
         assert_eq!(hash(&fs::read(backup).unwrap()),p.digest);
         assert_eq!(hash(&fs::read(exe).unwrap()),p.digest);
