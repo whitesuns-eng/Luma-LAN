@@ -2,7 +2,7 @@ name: Compare 1.6.0 and 1.7.0 routing and traffic
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'preview/1.7']
+    branches: ['preview/1.7']
     paths: ['.github/workflows/outages.yml', '.github/bench/**']
 permissions:
   contents: read

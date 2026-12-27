@@ -2,9 +2,21 @@
 
 **Play LAN games with friends across the internet.** Luma LAN is a Windows app written in Rust. Create a private room, share its name and password, and connect to a friend's virtual IPv4 address from your game.
 
-[Download 1.5.1 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.1/LumaLAN-1.5.1-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.5.1) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
+[Download 1.5.2 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.2/LumaLAN-1.5.2-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.5.2) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
 
-**1.5.1 · Windows x64 · Russian interface · English guide**
+**1.5.2 · Windows x64 · Russian interface · English guide**
+
+## What’s new in 1.5.2
+
+This stable release includes the 1.6 and 1.7 previews. **Preview users should quit from the tray, back up their profile and install the full ZIP manually.** The stable updater skips lower version numbers. Update all participants and private directories together.
+
+- Adaptive routing, short-packet duplication, jitter buffering, packet pacing and batched delivery. Test connection faults in the offline network lab.
+- Persistent addresses, saved peer endpoints, multi-room reconnect and a last-seen list. A game server still needs its host.
+- Device approval, expiring single-use passes, per-member ports and rights, an admin log and filtering of common Windows service ports.
+- Opt-in UDP relay through trusted participants. Intermediaries can read forwarded game packets. Send files up to 128 MiB with explicit recipient consent.
+- Signed update checks, resumed downloads, repair and recovery after two failed starts with a verified previous image.
+
+[Linux VPS archive](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.2/Luma-VPS-1.5.2-linux-x64.tar.gz) · [Mirror setup](vps/MIRROR.md) · [Preview test results and limitations](PREVIEW-1.7.md)
 
 ## What’s new in 1.5.1
 
@@ -12,7 +24,7 @@ The updater checks [version.json](https://whitesuns-eng.github.io/Luma-LAN/versi
 
 ## What’s new in 1.5.0
 
-Everyone in the same room needs a 1.5 build. Existing room profiles are retained. The hub protocol changed and earlier devices must upgrade together. Regenerate VPS endpoint lists.
+Use matching stable builds in every room. Existing room profiles are retained. The hub protocol changed and earlier devices must upgrade together. Regenerate VPS endpoint lists.
 
 Open Advanced → Управление сетью и безопасность. The owner can approve devices, delegate moderation, transfer ownership, isolate ordinary members and limit inbound TCP/UDP ports. Compare full fingerprints over a trusted channel. A kick lasts 60 seconds. A ban follows a saved device identity. Enable approval to prevent entry from newly generated identities. The coordinator is trusted. For persistent enforcement use a pinned directory. Peers cannot merge conflicting policy after a partition.
 
@@ -51,7 +63,7 @@ Choose **Выход** from the tray to install a pending update. Closing the win
 
 ## Start a session
 
-1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.1/LumaLAN-1.5.1-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `LumaLAN.exe`. Approve the Windows administrator prompt to create a virtual adapter.
+1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.2/LumaLAN-1.5.2-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `LumaLAN.exe`. Approve the Windows administrator prompt to create a virtual adapter.
 2. One player selects **+ → Создать сеть** (Create network). Choose a nickname and room name of at least three characters each. Use a long, unique password and share it privately.
 3. Friends select **+ → Войти в сеть** (Join network) and enter the same room name and password. Keep the game server running even if the room coordinator changes.
 4. Start the game server on its virtual IP. Click the host's address in Luma LAN to copy it. Use the game's direct connect option with that IP and the game port.
@@ -84,7 +96,7 @@ Install Rust stable with the MSVC toolchain, Visual Studio C++ Build Tools and t
 Maintainers can run this from any authenticated GitHub CLI session with write access, including a cloud shell. GitHub Actions runs the tests, builds the executable on Windows, checks the Wintun DLL against its SHA-256 digest and publishes the ZIP with a checksum file.
 
 ```sh
-gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.5.1
+gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.5.2
 ```
 
 The version must match Cargo.toml. Use a fresh release number for each publication. Existing release tags are not replaced. [Watch the build](https://github.com/whitesuns-eng/Luma-LAN/actions/workflows/release.yml).

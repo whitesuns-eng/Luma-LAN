@@ -1,19 +1,22 @@
 name: Windows release
 on:
+  push:
+    branches: [main]
+    paths: ['Cargo.toml']
   workflow_dispatch:
     inputs:
       version:
         description: Release number matching Cargo.toml
         required: true
-        default: '1.5.1'
+        default: '1.5.2'
         type: string
 permissions:
   contents: read
 jobs:
   windows:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.before == 'bcd8f114e381024641f71ca116c7d838c2632a50' && github.event.head_commit.message == 'Publish signed Luma LAN 1.5.2 from the tested 1.7 preview'))
     env:
-      VERSION: ${{ inputs.version || '1.5.1' }}
+      VERSION: ${{ inputs.version || '1.5.2' }}
       LUMA_SIGNING_PUBLIC_KEY: ${{ vars.LUMA_SIGNING_PUBLIC_KEY }}
     runs-on: windows-latest
     timeout-minutes: 35
@@ -92,15 +95,49 @@ jobs:
           compression-level: 0
           retention-days: 30
 
+  linux:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.before == 'bcd8f114e381024641f71ca116c7d838c2632a50' && github.event.head_commit.message == 'Publish signed Luma LAN 1.5.2 from the tested 1.7 preview'))
+    env:
+      VERSION: ${{ inputs.version || '1.5.2' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: vps
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the VPS mirror against a signed release
+        run: |
+          python3 mirror.py "$RUNNER_TEMP/luma-mirror"
+          python3 mirror.py "$RUNNER_TEMP/luma-mirror"
+      - run: cargo build --release
+      - run: cargo test --release --locked -- --nocapture
+      - name: Check identity persistence and package
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fx "version = \"$VERSION\"" Cargo.toml
+          test "$(target/release/luma-vps --print-id)" = "$(target/release/luma-vps --print-id)"
+          cp target/release/luma-vps .
+          tar czf Luma-VPS-$VERSION-linux-x64.tar.gz luma-vps README.md Caddyfile luma-vps.service Cargo.lock mirror.py MIRROR.md
+          sha256sum Luma-VPS-$VERSION-linux-x64.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: vps/Luma-VPS-*-linux-x64.tar.gz
+          retention-days: 30
+
   publish:
-    needs: windows
-    if: github.ref == 'refs/heads/main' && needs.windows.result == 'success'
+    needs: [windows, linux]
+    if: github.ref == 'refs/heads/main' && needs.windows.result == 'success' && needs.linux.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
       actions: read
     env:
-      VERSION: ${{ inputs.version || '1.5.1' }}
+      VERSION: ${{ inputs.version || '1.5.2' }}
     steps:
       - name: Fetch the tested package
         env:
@@ -109,6 +146,8 @@ jobs:
           set -euo pipefail
           export GH_REPO="$GITHUB_REPOSITORY"
           gh run download "$GITHUB_RUN_ID" -n windows
+          gh run download "$GITHUB_RUN_ID" -n linux
+          tar tzf "Luma-VPS-$VERSION-linux-x64.tar.gz"
           unzip -t "LumaLAN-$VERSION-windows-x64.zip"
           unzip -p "LumaLAN-$VERSION-windows-x64.zip" LumaLAN.exe > "LumaLAN-$VERSION-windows-x64.exe"
           test -s "LumaLAN-$VERSION-windows-x64.exe"
@@ -132,7 +171,7 @@ jobs:
           printf '%s\nsha256:%s' "$file" "$hash" > signature-input
           openssl pkeyutl -sign -inkey "$key" -rawin -in signature-input -out "$file.sig"
           openssl pkeyutl -verify -pubin -inkey signing.pub -rawin -in signature-input -sigfile "$file.sig"
-          sha256sum LumaLAN-*.zip "$file" "$file.sig" > SHA256SUMS.txt
+          sha256sum Luma-VPS-*.tar.gz LumaLAN-*.zip "$file" "$file.sig" > SHA256SUMS.txt
       - name: Publish stable release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -145,15 +184,19 @@ jobs:
 
           For a first install or an upgrade from 1.1, quit Luma from the tray, extract the full ZIP and launch LumaLAN.exe. Keep wintun.dll beside it. The standalone EXE is for the built-in updater.
 
-          **New in 1.5.1** — The updater reads version.json from GitHub Pages first and uses the Releases API as a fallback. It shows download progress, HTTP errors and the next automatic check. Rate-limited API calls wait for the reset. Older clients already blocked by the API limit can install this ZIP once.
+          **New in 1.5.2** — Adaptive routing and buffering, selective duplication, persistent addresses, a network lab, optional peer relay, consent-based file delivery, device permissions and Windows service filtering. Advanced settings include a VPS update mirror and repair. Crash rollback requires a verified signed backup.
+
+          **Moving from 1.6.0 or 1.7.0 Preview?** Back up your profile, quit via the tray and install the full ZIP manually. Preview builds skip lower numbers. Stable 1.5.1 users can use the built-in updater.
+
+          **Privacy** — Peer relay is off by default. Trusted intermediaries can read forwarded UDP packets. Files require recipient approval and are saved as .bin without being opened.
 
           **Room administration** — Upgrade all members and any private VPS together. Review membership requests, assign admins and set inbound port rules under Advanced. Invitations omit passwords.
 
           **Updates** — The 1.5 updater checks the detached Ed25519 signature before staging an update. First installs and older updater versions still require trust in the initial download.
 
-          Russian UI · English guide · Administrator access required. The EXE has no Windows Authenticode signature. SHA256SUMS.txt lists the ZIP, EXE and detached signature. Trust only known peers. [Dependency review](https://github.com/whitesuns-eng/Luma-LAN/actions/runs/51753487672) includes unresolved advisories.
+          Russian UI · English guide · Administrator access required. The EXE has no Windows Authenticode signature. SHA256SUMS.txt covers the Windows files and Linux VPS archive. Trust only known peers. [Dependency review](https://github.com/whitesuns-eng/Luma-LAN/actions/runs/51753487672) includes unresolved advisories.
           END
-          gh release create "v$VERSION" LumaLAN-*.zip LumaLAN-*.exe LumaLAN-*.exe.sig SHA256SUMS.txt --target "$GITHUB_SHA" --title "Luma LAN $VERSION" --notes-file notes.md
+          gh release create "v$VERSION" Luma-VPS-*.tar.gz LumaLAN-*.zip LumaLAN-*.exe LumaLAN-*.exe.sig SHA256SUMS.txt --target "$GITHUB_SHA" --title "Luma LAN $VERSION" --notes-file notes.md
       - name: Verify the public download and updater metadata without credentials
         run: |
           set -euo pipefail
@@ -162,6 +205,8 @@ jobs:
             file="LumaLAN-$VERSION-windows-x64.$ext"
             curl --fail --silent --show-error -L --retry 5 --retry-all-errors --retry-delay 4 "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$file" -o "public/$file"
           done
+          vps="Luma-VPS-$VERSION-linux-x64.tar.gz"
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$vps" -o "public/$vps"
           (cd public && sha256sum -c ../SHA256SUMS.txt)
           file="LumaLAN-$VERSION-windows-x64.exe"
           hash=$(sha256sum "$file" | cut -d' ' -f1)

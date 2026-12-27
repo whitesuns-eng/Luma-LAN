@@ -28,10 +28,10 @@ jobs:
           set -euo pipefail
           test "$(target/release/luma-vps --print-id)" = "$(target/release/luma-vps --print-id)"
           cp target/release/luma-vps .
-          tar czf Luma-VPS-1.7.0-linux-x64.tar.gz luma-vps README.md Caddyfile luma-vps.service Cargo.lock mirror.py MIRROR.md
-          sha256sum Luma-VPS-1.7.0-linux-x64.tar.gz
+          tar czf Luma-VPS-1.5.2-linux-x64.tar.gz luma-vps README.md Caddyfile luma-vps.service Cargo.lock mirror.py MIRROR.md
+          sha256sum Luma-VPS-1.5.2-linux-x64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
-          name: Luma-VPS-1.7.0
-          path: vps/Luma-VPS-1.7.0-linux-x64.tar.gz
+          name: Luma-VPS-1.5.2
+          path: vps/Luma-VPS-1.5.2-linux-x64.tar.gz
           retention-days: 30
