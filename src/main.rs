@@ -688,8 +688,8 @@ fn rows(r: &Room, st: Option<&Status>) -> Vec<Member> {
     if let Some(s) = st {
         let mut add = |id: u8, name: String, p: Option<&Peer>| {
             let me = id == s.my;
-            let recovering=s.recovering.contains_key(&id);
-            let on = me || recovering || p.is_none_or(|p| p.ready && p.gap < 4);
+            let recovering=s.recovering.get(&id).is_some_and(|t|t.elapsed().as_secs()<8);
+            let on = me || recovering || p.is_some_and(|p| p.ready && p.gap < 4);
             let state = if me {
                 "Вы".into()
             } else if recovering {"Восстановление".into()} else if let Some(p) = p {
@@ -699,7 +699,7 @@ fn rows(r: &Room, st: Option<&Status>) -> Vec<Member> {
                     "Ждём".into()
                 }
             } else {
-                "Онлайн".into()
+                "Нет связи".into()
             };
             let name=s.devices.get(&id).and_then(|k|r.aliases.get(k)).filter(|n|!n.is_empty()).cloned().unwrap_or(name);
             out.push(Member {
@@ -709,7 +709,7 @@ fn rows(r: &Room, st: Option<&Status>) -> Vec<Member> {
                 on,
                 me,
                 state,
-                bars: if !on {
+                bars: if !on || recovering {
                     0
                 } else if let Some(p) = p {
                     if p.ms > 180 {
@@ -1090,6 +1090,16 @@ mod tests {
         assert!(!l[2].on);
         s.peers.get_mut(&2).unwrap().gap = 6;
         assert!(!rows(&r, Some(&s))[1].on);
+        s.recovering.insert(2,std::time::Instant::now());
+        let recovering=rows(&r,Some(&s));
+        assert!(recovering[1].on);
+        assert_eq!(recovering[1].state,"Восстановление");
+        assert_eq!(recovering[1].bars,0);
+        s.recovering.insert(2,std::time::Instant::now()-std::time::Duration::from_secs(9));
+        assert!(!rows(&r,Some(&s))[1].on);
+        s.peers.clear();
+        s.roster.push((2,"Friend".into()));
+        assert!(!rows(&r,Some(&s))[1].on);
         assert!(!rows(&r, None)[0].on);
     }
 }

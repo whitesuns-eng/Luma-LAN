@@ -26,7 +26,7 @@ pub(super) fn import(input:&str,room:&mut Room)->Result<(),()>{
 }
 pub(super) fn observe(p:&mut Panel,r:&mut Room,s:&Status)->bool{
     let prev=p.last.entry(r.identity.clone()).or_default();
-    let live:BTreeMap<u8,String>=s.peers.iter().filter(|(_,peer)|peer.ready&&peer.gap<4)
+    let live:BTreeMap<u8,String>=s.peers.iter().filter(|(id,peer)|peer.ready&&(peer.gap<4||s.recovering.get(*id).is_some_and(|t|t.elapsed().as_secs()<8)))
         .map(|(&id,peer)|(id,format!("{} · .{} · {}",peer.name,id,s.devices.get(&id).and_then(|x|x.get(..12)).unwrap_or("")))).collect();
     let mut dirty=false;
     let now=policy::now();
