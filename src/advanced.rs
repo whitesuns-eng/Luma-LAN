@@ -79,6 +79,7 @@ impl App {
         states: &BTreeMap<usize, Status>,
         dirty: &mut bool,
     ) {
+        if self.prefs.developer {
         ui.collapsing("Обновления · зеркало и восстановление",|ui|{
             ui.small("HTTPS-адрес папки на твоём VPS. Без логина и пароля. Оставь пустым для GitHub.");
             *dirty|=ui.add(egui::TextEdit::singleline(&mut self.prefs.mirror).char_limit(512).hint_text("https://example.org/luma")).changed();
@@ -108,8 +109,8 @@ impl App {
             .changed();
         changed |= ui.checkbox(&mut o.burst,"Burst Protection · защита на 5 с").changed();
         ui.small("При простое проверки реже. Резервные маршруты используют короткие пробы и периодически проверяются полным пакетом.");
-        changed|=ui.checkbox(&mut o.record,"Записывать сбои сети и FPS · Black Box").changed();
-        changed|=ui.checkbox(&mut o.notify,"Уведомлять о подключении друзей").changed();
+
+
         changed|=ui.checkbox(&mut o.shield,"Блокировать службы Windows в туннеле").changed();
         changed|=ui.checkbox(&mut o.relay,"Резерв через доверенного участника").changed();
         ui.small("Узел видит пересылаемые UDP-пакеты. Включай только в доверенных комнатах. Для пересылки нужны права владельца сети.");
@@ -158,6 +159,7 @@ impl App {
             });
         }
         ui.separator();
+        }
         let p = &mut self.panel;
         if !states.contains_key(&p.room) {
             p.room = states.keys().copied().next().unwrap_or_default();
@@ -174,6 +176,14 @@ impl App {
                 }
             });
         let s = &states[&p.room];
+        if !self.prefs.developer {
+            if !s.peers.contains_key(&p.peer){p.peer=s.peers.keys().copied().next().unwrap_or_default();}
+            if let Some(peer)=s.peers.get(&p.peer){
+                egui::ComboBox::from_id_salt("recipient").selected_text(&peer.name).show_ui(ui,|ui|{
+                    for (&id,v) in &s.peers{ui.selectable_value(&mut p.peer,id,format!("{} · .{}",v.name,id));}
+                });
+            }
+        }
         if let Some(net)=self.nets.get(&p.room){
             net.file_ui(ui,p.peer,&mut p.file_path);
             manage::controls(ui,&mut self.manage,&mut self.prefs.rooms[p.room],s,net,dirty);
@@ -181,6 +191,7 @@ impl App {
         for (id,(at,hits)) in &s.alerts{
             if *hits>=10 && policy::now().saturating_sub(*at)<60{ui.colored_label(RED,format!("Участник .{id} · {hits} блокировок за минуту. Проверь правила."));}
         }
+        if !self.prefs.developer{return}
         if s.relayed>0{ui.label(format!("Резерв через участников · {} пакетов · последний узел .{}",s.relayed,s.last_relay));}
         let t=&s.traffic;
         if s.coordinator==255 {ui.small("Постоянный координатор · VPS");}else if s.coordinator!=0 {ui.small(format!("Координатор 10.186.{}.{} · игровые пакеты идут напрямую",s.subnet,s.coordinator));}

@@ -53,6 +53,7 @@ struct Room {
 }
 #[derive(Serialize, Deserialize)]
 struct Settings {
+    #[serde(default)] developer:bool,
     #[serde(default)] aero:bool,
     #[serde(default)]
     updates_disabled: bool,
@@ -75,7 +76,7 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            aero:false,updates_disabled:false,mirror:String::new(),
+            developer:false,aero:false,updates_disabled:false,mirror:String::new(),
             rooms: vec![],
             advanced: Default::default(),
             index: 0,
@@ -900,14 +901,11 @@ impl eframe::App for App {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.label(R::new("НАСТРОЙКИ").strong().size(18.));
                         ui.separator();
-                        ui.label(self.frames.current.map_or_else(||"FPS · нет данных RTSS".to_string(),|n|format!("FPS · {n}")));
-                        ui.small("Для записи скачков FPS запусти RTSS и оставь игру активной. Порог — 25% и минимум 10 кадров/с.");
                         ui.label(R::new("СТАТИСТИКА").strong().monospace());
                         dirty |= ui
                             .checkbox(&mut self.prefs.hud, "Оверлей поверх игры")
                             .changed();
-                        dirty |= ui
-                            .checkbox(&mut self.prefs.locked, "Закрепить и пропускать клики")
+                        if self.prefs.hud { dirty |= ui.checkbox(&mut self.prefs.locked, "Закрепить и пропускать клики")
                             .changed();
                         let mut alpha = 100 - self.prefs.opacity.min(100);
                         if ui
@@ -952,9 +950,20 @@ impl eframe::App for App {
                                 ));
                             }
                         }
+                        }
                         ui.separator();
-                        egui::CollapsingHeader::new(R::new("Дополнительно").strong())
-                            .show(ui, |ui| self.diagnostics(ui, &states, &mut dirty));
+                        let o=&mut self.prefs.advanced;
+                        let mut changed=ui.checkbox(&mut o.notify,"Уведомления о подключении друзей").changed();
+                        changed|=ui.checkbox(&mut o.record,"Сохранять журнал сети и FPS").changed();
+                        if changed {dirty=true;for n in self.nets.values(){n.options(o.clone());}}
+                        dirty|=ui.checkbox(&mut self.prefs.developer,"Включить режим разработчика").changed();
+                        if self.prefs.developer {ui.label(self.frames.current.map_or_else(||"FPS · нет данных RTSS".to_string(),|n|format!("FPS · {n}")));
+                        ui.small("Для записи скачков FPS запусти RTSS и оставь игру активной. Порог — 25% и минимум 10 кадров/с.");
+                        }
+                        if self.prefs.developer || !states.is_empty(){
+                            let label=if self.prefs.developer{"Сеть и диагностика"}else{"Файлы и управление сетью"};
+                            egui::CollapsingHeader::new(R::new(label).strong()).show(ui,|ui|self.diagnostics(ui,&states,&mut dirty));
+                        }
                         ui.separator();
                         dirty |= self.updates.ui(ui, &mut self.prefs.updates_disabled);
                         ui.separator();

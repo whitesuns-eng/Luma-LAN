@@ -1,4 +1,4 @@
-# Luma VPS 1.5.4 · Linux x86-64
+# Luma VPS 1.5.5 · Linux x86-64
 
 One binary serves a private Iroh relay on loopback and an optional always-on room directory. It does not host your game. Use a recent Linux distribution with systemd. The binary is built on Ubuntu 24.04.
 
@@ -11,4 +11,4 @@ One binary serves a private Iroh relay on loopback and an optional always-on roo
 
 Back up directory.key privately. The allowlist contains public IDs only. Never copy passwords or the key into members.txt. Room and device changes can change IDs. Direct peer paths are still possible. Multiple configured lanes on one VPS share a failure domain.
 
-Use 1.5.4 clients and regenerate members.txt for this version. Device identities are per saved room. Copy the fingerprint using the Windows management panel before switching to a pinned VPS directory.
+Use 1.5.5 clients and regenerate members.txt for this version. Device identities are per saved room. Copy the fingerprint using the Windows management panel before switching to a pinned VPS directory.
