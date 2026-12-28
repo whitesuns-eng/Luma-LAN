@@ -8,6 +8,9 @@ pub(super) struct Guard {
     pub(super) arrivals:BTreeMap<u8,Instant>,
     drops:(u64,u64),
     second: BTreeMap<u8,usize>,
+    pub(super) delayed:Option<Instant>,
+    pub(super) restart:BTreeMap<u8,Instant>,
+    pub(super) refresh:BTreeMap<u8,Instant>,
     pub(super) incidents: BTreeMap<u8,(Instant,bool)>,
     stalled: std::collections::BTreeSet<Lane>,
     pub(super) warm:BTreeMap<Lane,Instant>,
@@ -17,6 +20,27 @@ pub(super) struct Guard {
     records: VecDeque<(Instant,String)>,
 }
 impl Guard {
+    fn save(&self){
+        #[cfg(not(test))]
+        {
+            static WRITER:std::sync::OnceLock<std::sync::mpsc::SyncSender<String>>=std::sync::OnceLock::new();
+            let tx=WRITER.get_or_init(||{
+                let (tx,rx)=std::sync::mpsc::sync_channel::<String>(16);
+                std::thread::spawn(move||{
+                    let Ok(file)=crate::profile::file() else{return};
+                    let dir=file.with_file_name("Incidents");
+                    if std::fs::create_dir_all(&dir).is_err(){return}
+                    for data in rx {
+                        let slot=(0..16).map(|i|dir.join(format!("snapshot-{i:02}.log"))).min_by_key(|f|f.metadata().and_then(|m|m.modified()).ok()).unwrap();
+                        let _=std::fs::write(slot,data);
+                    }
+                });
+                tx
+            });
+            let data=self.records.iter().rev().take(512).collect::<Vec<_>>().into_iter().rev().map(|x|x.1.as_str()).collect::<Vec<_>>().join("\n");
+            let _=tx.try_send(data);
+        }
+    }
     fn prune(&mut self){
         while self.records.front().is_some_and(|x|x.0.elapsed()>=Duration::from_secs(900)){
             self.records.pop_front();
@@ -110,7 +134,9 @@ impl Board{
                 if let Some((start,_))=self.guard.incidents.insert(id,(Instant::now(),all)){
                     self.guard.note(id,format!("incident_phase_ms={}",start.elapsed().as_millis()));
                 }
-                self.guard.note(id,format!("incident likely={cause} responsive={good_count} stalled={bad_count}"));
+                s.incident=if self.guard.delayed.is_some_and(|t|t.elapsed().as_secs()<2){"Пауза обработчика"}else if all{"Все маршруты без ответа"}else{"Потерян отдельный маршрут"}.into();
+                self.guard.note(id,format!("incident likely={cause} responsive={good_count} stalled={bad_count} observed={}",s.incident));
+                if opts.record {self.guard.save();}
             }
         } else if good_count>0 {
             if let Some((start,all_down))=self.guard.incidents.remove(&id) {
@@ -126,7 +152,9 @@ impl Board{
         if sample {
             let (queue,adapter)=self.guard.drops;
             if s.congested>queue || s.injection_drops>adapter {
+                s.incident=if s.injection_drops>adapter{"Потери на виртуальном адаптере"}else{"Переполнение очереди"}.into();
                 self.guard.note(0,format!("incident local queue_drops={} adapter_drops={}",s.congested.saturating_sub(queue),s.injection_drops.saturating_sub(adapter)));
+                if opts.record {self.guard.save();}
             }
             self.guard.drops=(s.congested,s.injection_drops);
             let r=s.diag.entry(id).or_default();

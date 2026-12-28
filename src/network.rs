@@ -34,6 +34,8 @@ pub struct Peer {
 }
 #[derive(Default, Clone)]
 pub struct Status {
+    pub recovering:BTreeMap<u8,Instant>,
+    pub incident:String,
     pub relayed:u64,pub last_relay:u8,
     pub cache:PeerCache,
     pub notify:bool,
@@ -259,7 +261,8 @@ async fn make_route(
         builder=builder.secret_key(device);
     }
     // Keep a wildcard lane for roaming. Alternate lanes follow the OS preferred source.
-    if !host && i%2==1 {
+    if !host && i==3 { builder=builder.path_selection(iroh::endpoint::PathSelection::RelayOnly); }
+    if !host && i==1 {
         if let Some(std::net::IpAddr::V4(ip))=link::source_ip(){
             if !ip.is_loopback() && !ip.is_unspecified() && ip.octets()[..2]!=[10,186]{
                 builder=builder.bind_addr_v4(std::net::SocketAddrV4::new(ip,0));
@@ -633,7 +636,7 @@ impl Router {
             .lanes
             .keys()
             .map(|k| k.0)
-            .chain(b.selected.keys().copied())
+            .chain(b.selected.keys().copied()).chain(s.recovering.keys().copied())
             .collect::<std::collections::BTreeSet<_>>();
         let sample = b
             .since
@@ -645,6 +648,13 @@ impl Router {
         }
         for id in ids {
             b.watch(id,&opts,sample,&mut s);
+            if !b.silent(id) {s.recovering.remove(&id);}
+            else if s.peers.contains_key(&id) {
+                if s.recovering.entry(id).or_insert_with(Instant::now).elapsed().as_secs()>=8 {
+                    s.peers.remove(&id);
+                    s.recovering.remove(&id);
+                }
+            }
             let mut new = b.guarded(id, opts.smart);
             let old = b.selected.get(&id).copied();
             if !self.hub && !self.host && id != 1 {
@@ -733,7 +743,7 @@ impl Router {
                 None => {
                     if old.is_some() {
                         b.selected.remove(&id);
-                        s.peers.remove(&id);
+                        if !s.recovering.contains_key(&id){s.peers.remove(&id);}
                         let fallback = !self.hub && !self.host && id != 1 && b.selected.contains_key(&1);
                         if fallback {
                             s.switches += 1;
@@ -859,12 +869,26 @@ async fn channel(
     let supervisor = {
         let rc=r.clone();
         let conn=c.clone();
+        let endpoint=ep.clone();
         Monitor(tokio::spawn(async move {
             loop {
                 sleep(Duration::from_millis(200)).await;
                 let mut b=rc.board.lock().unwrap();
                 if b.lanes.get(&(id,i)).is_none_or(|p|p.connection!=tag){break}
-                if b.restart_due(id,i,tag) {
+                let age=b.lanes[&(id,i)].ack.elapsed();
+                if age>=Duration::from_millis(950) && b.guard.refresh.get(&id).is_none_or(|t|t.elapsed().as_secs()>=4) {
+                    b.guard.refresh.insert(id,Instant::now());
+                    let e=endpoint.clone();
+                    tokio::spawn(async move{e.network_change().await;});
+                }
+                if b.restart_due(id,i,tag) && b.guard.restart.get(&id).is_none_or(|t|t.elapsed().as_millis()>850) {
+                    if let Some(j)=b.backups(id,i)[0] {
+                        if b.selected.get(&id)==Some(&i) {
+                            b.selected.insert(id,j);
+                            b.guard.note(id,format!("handoff {i} -> {j}"));
+                        }
+                    } else if age.as_secs()<12 && (i==3 || b.selected.get(&id)==Some(&i)) {continue}
+                    b.guard.restart.insert(id,Instant::now());
                     b.guard.note(id,format!("watchdog reconnect {}",REG[i]));
                     conn.close(0u32.into(),b"probe timeout");
                     break
@@ -964,15 +988,16 @@ async fn pump(
         _=fast.tick()=>{
         let (hot,idle)={
             let mut board=r.board.lock().unwrap();
-            let hot=board.selected.get(&id)==Some(&i)||board.warming(id,i);
-            let idle=board.activity.get(&id).unwrap_or(&started).elapsed()>=Duration::from_secs(3)
+            let uncertain=board.guard.incidents.contains_key(&id) || last.elapsed().as_millis()>700;
+            let hot=uncertain||board.selected.get(&id)==Some(&i)||board.warming(id,i);
+            let idle=!uncertain && board.activity.get(&id).unwrap_or(&started).elapsed()>=Duration::from_secs(3)
                 && h.ready && h.loss<2. && h.jitter<12. && last.elapsed()<Duration::from_millis(740);
             if let Some(p)=board.lanes.get_mut(&(id,i)){if p.connection==tag {p.h.idle=idle;}}
             (hot,idle)
         };
         h.idle=idle;
         let period=if eco&&!hot{80}else{pulse_ms(&h,last.elapsed().as_millis() as u64,hot)};
-        let idle_ms=if eco{620}else{410};
+        let idle_ms=if h.kind=="RELAY"{300}else if eco{620}else{410};
         fast.reset_after(Duration::from_millis(if idle{idle_ms}else{period}));
         if idle && sent_at.elapsed()<Duration::from_millis(idle_ms-5){continue}
         if game_probe && sent_at.elapsed()<Duration::from_millis(period) {
@@ -1050,8 +1075,12 @@ async fn pump(
         _=beat.tick()=>{
         let elapsed=previous_beat.elapsed().as_millis();
         previous_beat=Instant::now();
-        if elapsed>850 {r.board.lock().unwrap().guard.note(id,format!("beat_interval_ms={elapsed} lane={i}"));}
-        if last.elapsed().as_secs()>if h.ready{9}else{40}{break}
+        if elapsed>850 {
+            let mut b=r.board.lock().unwrap();
+            b.guard.note(id,format!("beat_interval_ms={elapsed} lane={i}"));
+            b.guard.delayed=Some(Instant::now());
+        }
+        if last.elapsed().as_secs()>if h.ready{20+2*i as u64}else{40}{break}
         let opts=r.opts.lock().unwrap().clone();
         let n=probes.len().saturating_sub(2);
         let lost=probes.iter().take(n).filter(|(_,ok)|!*ok).count();
@@ -1266,7 +1295,7 @@ if now_ip!=local_ip{
     let mut b=r.board.lock().unwrap();
     b.guard.warm.clear();
     b.guard.healthy.clear();
-    if i%2==1 && now_ip.is_some(){break;}
+    if i==1 && now_ip.is_some(){break;}
 }
 if p.ep.addr().relay_urls().next().is_some()||r.board.lock().unwrap().lanes.keys().any(|key|key.1==i){healthy=Instant::now();}
 else if healthy.elapsed().as_secs()>=16+2*i as u64{break;}

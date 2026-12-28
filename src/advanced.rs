@@ -10,7 +10,7 @@ pub struct Options {
     pub smart: bool,
     pub fec: bool,
     pub eco:bool,
-    pub shield:bool,pub notify:bool,pub relay:bool,
+    pub record:bool,pub shield:bool,pub notify:bool,pub relay:bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -20,7 +20,7 @@ impl Default for Options {
             burst:true,
             smooth: true,
             smart: true,
-            fec: true,eco:false,shield:true,notify:true,relay:false,
+            fec: true,eco:false,record:true,shield:true,notify:true,relay:false,
         }
     }
 }
@@ -108,6 +108,7 @@ impl App {
             .changed();
         changed |= ui.checkbox(&mut o.burst,"Burst Protection · защита на 5 с").changed();
         ui.small("При простое проверки реже. Резервные маршруты используют короткие пробы и периодически проверяются полным пакетом.");
+        changed|=ui.checkbox(&mut o.record,"Сохранять снимки сбоев Black Box").changed();
         changed|=ui.checkbox(&mut o.notify,"Уведомлять о подключении друзей").changed();
         changed|=ui.checkbox(&mut o.shield,"Блокировать службы Windows в туннеле").changed();
         changed|=ui.checkbox(&mut o.relay,"Резерв через доверенного участника").changed();
@@ -207,7 +208,8 @@ impl App {
                 ui.ctx().copy_text(net.export());self.msg="Диагностика скопирована. Вставь в текстовый файл.".into();
             }
         }
-        ui.small("Журнал этой сети хранится в памяти до отключения. Без имён, паролей и содержимого пакетов.");
+        if !s.incident.is_empty(){ui.label(format!("Последний сбой · {}",s.incident));}
+        ui.small("В памяти 15 минут. Автоснимки · до 16 файлов в папке Incidents рядом с настройками.");
         if !s.peers.contains_key(&p.peer) {
             p.peer = s.peers.keys().copied().next().unwrap_or_default();
         }

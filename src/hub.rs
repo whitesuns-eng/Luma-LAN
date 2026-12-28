@@ -6,7 +6,7 @@ fn apply(r:&Router,s:&Snapshot,token:[u8;32])->Res<()>{
     if !s.denied.is_empty(){
         let mut b=r.board.lock().unwrap();
         b.directory.clear();b.lanes.clear();b.selected.clear();b.pending.clear();
-        let mut v=r.view.lock().unwrap();v.peers.clear();v.roster.clear();v.devices.clear();
+        let mut v=r.view.lock().unwrap();v.recovering.clear();v.peers.clear();v.roster.clear();v.devices.clear();
         v.blocked=s.denied.clone();v.command=None;v.note=s.denied.clone();
         return Ok(())
     }

@@ -688,10 +688,11 @@ fn rows(r: &Room, st: Option<&Status>) -> Vec<Member> {
     if let Some(s) = st {
         let mut add = |id: u8, name: String, p: Option<&Peer>| {
             let me = id == s.my;
-            let on = me || p.is_none_or(|p| p.ready && p.gap < 4);
+            let recovering=s.recovering.contains_key(&id);
+            let on = me || recovering || p.is_none_or(|p| p.ready && p.gap < 4);
             let state = if me {
                 "Вы".into()
-            } else if let Some(p) = p {
+            } else if recovering {"Восстановление".into()} else if let Some(p) = p {
                 if on {
                     format!("{} мс", p.ms)
                 } else {
