@@ -2,11 +2,18 @@
 
 **Play LAN games with friends across the internet.** Luma LAN is a Windows app written in Rust. Create a private room, share its name and password, and connect to a friend's virtual IPv4 address from your game.
 
-[Download 1.5.2 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.2/LumaLAN-1.5.2-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.5.2) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
+[Download 1.5.3 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.3/LumaLAN-1.5.3-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v1.5.3) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
 
-**1.5.2 · Windows x64 · Russian interface · English guide**
+**1.5.3 · Windows x64 · Russian interface · English guide**
 
-## What’s new in 1.5.2
+## What’s new in 1.5.3
+
+- Fixed packet loss caused by independent FEC group counters drifting apart. Update both players. The [90-minute local transport comparison](https://github.com/whitesuns-eng/Luma-LAN/actions/runs/52223956816) delivered all 539,972 packets after the fix. It did not reproduce the reported five-second internet outages.
+- A dedicated relay path, adaptive probes and staggered restarts help maintain connectivity. The player list shows recovery for up to eight seconds.
+- Black Box saves up to 16 local incident snapshots in `%LOCALAPPDATA%\LumaLAN\Incidents` by default. Disable this in Advanced settings.
+- Already using a 1.5.3 preview? Exit from the tray and install the full ZIP. Automatic updates require a higher version.
+
+## Features introduced in 1.5.2
 
 This stable release includes the 1.6 and 1.7 previews. **Preview users should quit from the tray, back up their profile and install the full ZIP manually.** The stable updater skips lower version numbers. Update all participants and private directories together.
 
@@ -16,7 +23,7 @@ This stable release includes the 1.6 and 1.7 previews. **Preview users should qu
 - Opt-in UDP relay through trusted participants. Intermediaries can read forwarded game packets. Send files up to 128 MiB with explicit recipient consent.
 - Signed update checks, resumed downloads, repair and recovery after two failed starts with a verified previous image.
 
-[Linux VPS archive](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.2/Luma-VPS-1.5.2-linux-x64.tar.gz) · [Mirror setup](vps/MIRROR.md) · [Preview test results and limitations](PREVIEW-1.7.md)
+[Linux VPS archive](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.3/Luma-VPS-1.5.3-linux-x64.tar.gz) · [Mirror setup](vps/MIRROR.md) · [Preview test results and limitations](PREVIEW-1.7.md)
 
 ## What’s new in 1.5.1
 
@@ -63,7 +70,7 @@ Choose **Выход** from the tray to install a pending update. Closing the win
 
 ## Start a session
 
-1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.2/LumaLAN-1.5.2-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `LumaLAN.exe`. Approve the Windows administrator prompt to create a virtual adapter.
+1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v1.5.3/LumaLAN-1.5.3-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `LumaLAN.exe`. Approve the Windows administrator prompt to create a virtual adapter.
 2. One player selects **+ → Создать сеть** (Create network). Choose a nickname and room name of at least three characters each. Use a long, unique password and share it privately.
 3. Friends select **+ → Войти в сеть** (Join network) and enter the same room name and password. Keep the game server running even if the room coordinator changes.
 4. Start the game server on its virtual IP. Click the host's address in Luma LAN to copy it. Use the game's direct connect option with that IP and the game port.
@@ -96,7 +103,7 @@ Install Rust stable with the MSVC toolchain, Visual Studio C++ Build Tools and t
 Maintainers can run this from any authenticated GitHub CLI session with write access, including a cloud shell. GitHub Actions runs the tests, builds the executable on Windows, checks the Wintun DLL against its SHA-256 digest and publishes the ZIP with a checksum file.
 
 ```sh
-gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.5.2
+gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=1.5.3
 ```
 
 The version must match Cargo.toml. Use a fresh release number for each publication. Existing release tags are not replaced. [Watch the build](https://github.com/whitesuns-eng/Luma-LAN/actions/workflows/release.yml).

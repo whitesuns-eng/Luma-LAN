@@ -18,7 +18,12 @@
 <article><b class="k">02 / ROOM</b><h3>Share the room</h3><p>Click + and choose <strong lang="ru">Создать сеть</strong> to create a room. Friends choose <strong lang="ru">Войти в сеть</strong> and enter the same name and password. You can also paste an invite link and enter the password separately.</p></article>
 <article><b class="k">03 / PLAY</b><h3>Copy the virtual IP</h3><p>Start the game server on its virtual address. Click the address in Luma LAN to copy it, then use direct connect in the game with the correct port.</p></article></div>
 <p class="note">Only invite people you trust. Use a long, unique password. Members can reach services on the virtual adapter. Some games need a firewall rule or a manually entered IPv4 address.</p></section>
-<section id="features"><b class="k">WHAT’S NEW / 1.5.2</b><h2>Share a mod pack. Test the connection.</h2>
+<section id="features"><b class="k">WHAT’S NEW / 1.5.3</b><h2>Fewer dropped packets in long sessions</h2>
+<p class="note">Luma now numbers error-correction groups in the order they open. This fixes a bug that could discard valid packets as a session went on. Update both ends of the connection.</p>
+<div class="grid"><article><h3>A separate relay path</h3><p>One connection stays on a relay so a direct route can fail without taking every backup with it. Luma checks the standby before switching when one is available.</p></article>
+<article><h3>Reconnecting</h3><p>Adaptive probes check stalled paths more often. For eight seconds the player list shows who is reconnecting. If all paths go down, gameplay can still pause.</p></article>
+<article><h3>90 minutes on the test bench</h3><p>All 539,972 packets arrived in a local Windows test with no injected faults. Internet connections can behave differently. <a href="https://github.com/whitesuns-eng/Luma-LAN/actions/runs/52223956816">See the comparison ↗</a></p></article></div>
+<h2>Share a mod pack. Test the connection.</h2>
 <div class="grid">
 <article><h3>Send a file</h3><p>Choose a connected friend in Advanced and offer a file up to 128 MiB. The owner controls who can send. The recipient has 60 seconds to accept. Received files stay closed and are saved as .bin.</p></article>
 <article><h3>Run a network drill</h3><p>Simulate a 30-second session with packet loss, delay, jitter, outages or limited bandwidth. Compare delivery and the longest gap without interrupting a live game.</p></article>
@@ -45,14 +50,14 @@
 <article><h3>Roaming</h3><p>When Windows switches to a different source IPv4 address, Luma refreshes routes while keeping the virtual adapter up.</p></article></div>
 <p class="note"><strong>Hosting the game?</strong> Keep the game server running. Room handover cannot move a game session to another PC.</p></section>
 <section><b class="k">AUTOMATIC UPDATES</b><h2>Updates between sessions</h2><p class="note"><strong>Interrupted download?</strong> Luma can resume a transfer during the same check. Use Advanced to repair the executable or configure a <a href="https://github.com/whitesuns-eng/Luma-LAN/blob/main/vps/MIRROR.md">private HTTPS mirror</a>. When a verified signed backup is available, updates installed by 1.5.2 can roll back after two failed starts.</p>
-<div class="grid"><article><h3>Upgrade together</h3><p>Choose Выход from the tray, extract the full @STABLE@ ZIP and run LumaLAN.exe. Saved rooms stay in your Windows profile. If you use 1.5.1, you can update from Settings.</p></article>
+<div class="grid"><article><h3>Upgrade together</h3><p>Choose Выход from the tray, extract the full @STABLE@ ZIP and run LumaLAN.exe. Saved rooms stay in your Windows profile. Stable 1.5.1 and 1.5.2 users can update from Settings. For 1.5.3 preview builds, install the full ZIP manually.</p></article>
 <article><h3>Stay up to date</h3><p>On launch and every six hours, Luma checks <a href="version.json">version.json</a> on GitHub Pages. If that fails, it tries the GitHub API. Downloads require both a matching SHA-256 digest and an Ed25519 signature.</p></article>
 <article><h3>Keep playing</h3><p>Updates install when you quit from the tray. Closing the window keeps the game connected. Launch Luma again to use the update. A .bak copy of the previous EXE stays in the app folder.</p></article></div>
 <p class="note">The update signature is separate from Windows Authenticode. The EXE has no Authenticode signature. The full ZIP includes the driver. The standalone EXE on GitHub is intended for Luma’s updater. <a href="https://github.com/whitesuns-eng/Luma-LAN/releases/download/v@STABLE@/SHA256SUMS.txt">Check file hashes</a>.</p></section>
 <section><b class="k">NETWORK TOOLS</b><h2>When the connection gets rough</h2><div class="grid">
 <article><h3>Watchdog &amp; hot standby</h3><p>After three quiet seconds, Luma reduces probe traffic. Advanced shows per-room traffic totals. Backup paths can share your Wi-Fi connection.</p></article>
 <article><h3>Route lock</h3><p>Keep a preferred path for a session. If it stops responding, Luma can switch to a backup and return after 300 ms of stable replies.</p></article>
-<article><h3>Black Box</h3><p>Copy up to 15 minutes of network diagnostics before disconnecting. Logs stay in memory and exclude names, IP addresses, passwords and packet contents.</p></article></div><div class="grid">
+<article><h3>Black Box</h3><p>Copy up to 15 minutes of network diagnostics before disconnecting. Luma also saves up to 16 local incident snapshots by default. Turn this off in Advanced settings.</p></article></div><div class="grid">
 <article><h3>Alternate routes</h3><p>Peers try direct links. Luma compares latency, jitter and loss across available routes and can switch to a backup.</p></article>
 <article><h3>Packet recovery</h3><p>Interleaving spreads consecutive fragments across five groups. Parity can restore one missing fragment in each group.</p></article>
 <article><h3>Burst protection</h3><p>After missed replies or failover, Luma boosts enabled recovery features for five seconds. Sending extra copies uses more bandwidth.</p></article>
