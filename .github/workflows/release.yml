@@ -1,19 +1,22 @@
 name: Windows release
 on:
+  push:
+    branches: [main]
+    paths: ['vps/Cargo.toml']
   workflow_dispatch:
     inputs:
       version:
         description: Release number matching Cargo.toml
         required: true
-        default: '1.5.3'
+        default: '1.5.4'
         type: string
 permissions:
   contents: read
 jobs:
   windows:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Publish signed Luma LAN 1.5.4') && github.ref == 'refs/heads/main'
     env:
-      VERSION: ${{ inputs.version || '1.5.3' }}
+      VERSION: ${{ inputs.version || '1.5.4' }}
       LUMA_SIGNING_PUBLIC_KEY: ${{ vars.LUMA_SIGNING_PUBLIC_KEY }}
     runs-on: windows-latest
     timeout-minutes: 35
@@ -94,7 +97,7 @@ jobs:
 
   linux:
     env:
-      VERSION: ${{ inputs.version || '1.5.3' }}
+      VERSION: ${{ inputs.version || '1.5.4' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -133,7 +136,7 @@ jobs:
       contents: write
       actions: read
     env:
-      VERSION: ${{ inputs.version || '1.5.3' }}
+      VERSION: ${{ inputs.version || '1.5.4' }}
     steps:
       - name: Fetch the tested package
         env:
@@ -180,11 +183,11 @@ jobs:
 
           For a first install or an upgrade from 1.1, quit Luma from the tray, extract the full ZIP and launch LumaLAN.exe. Keep wintun.dll beside it. The standalone EXE is for the built-in updater.
 
-          **New in 1.5.3** — Fixed a packet numbering bug that could discard valid data during long sessions. Added a dedicated relay path, staged failover, adaptive probes and an eight-second reconnecting indicator. Advanced settings let you disable local incident snapshots.
+          **New in 1.5.4** — Use Aa next to the plus button to switch between Classic and Frutiger Aero. Luma remembers your choice. Black Box now records latency spikes, probe loss, route changes, disconnects, recovery and queue drops. With RTSS running, it can also log large FPS changes for the foreground application.
 
-          Both players should update. If you already installed a 1.5.3 preview, quit from the tray and replace it with the full ZIP. [90-minute local transport comparison](https://github.com/whitesuns-eng/Luma-LAN/actions/runs/52223956816). Real-world five-second outages remain unconfirmed.
+          Local recording is enabled by default. Turn it off in Advanced settings. Logs are in `%LOCALAPPDATA%\LumaLAN\Incidents`. If you installed the 1.5.4 preview, exit from the tray and install the full ZIP manually.
 
-          **Moving from 1.6.0 or 1.7.0 Preview?** Back up your profile, quit via the tray and install the full ZIP manually. Preview builds skip lower numbers. Stable 1.5.1 and 1.5.2 users can use the built-in updater.
+          **Moving from 1.6.0 or 1.7.0 Preview?** Back up your profile, quit via the tray and install the full ZIP manually. Preview builds skip lower numbers. Stable 1.5.1 through 1.5.3 users can use the built-in updater.
 
           **Privacy** — Peer relay is off by default. Trusted intermediaries can read forwarded UDP packets. Files require recipient approval and are saved as .bin without being opened.
 
