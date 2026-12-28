@@ -1,0 +1,18 @@
+name: Resolve pinned relay dependencies
+on:
+  push:
+    branches: [preview/1.5.3]
+    paths: [.github/workflows/relay-deps.yml]
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          cargo tree -p iroh --depth 0
+          sha256sum Cargo.lock
+          git diff -U0 -- Cargo.lock
