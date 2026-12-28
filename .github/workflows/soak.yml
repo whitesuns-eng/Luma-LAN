@@ -1,0 +1,55 @@
+name: Paired 2h transport soak
+on:
+  push:
+    branches: ['preview/1.5.3']
+    paths: ['.github/workflows/soak.yml','.github/bench/soak.rs']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 165
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.5.2','1.5.3']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ matrix.version == '1.5.2' && 'd04a6ee6ab1450c66d63688e1c5f12b4a612ed6c' || github.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Build transport and smoke test
+        working-directory: candidate
+        env:
+          SOAK_SECS: '52'
+        run: |
+          $v = '${{ matrix.version }}'
+          foreach ($file in 'Cargo.lock','Cargo.toml') {
+            $data = (Get-Content -Raw "../$file").Replace('version="1.5.3"',('version="'+$v+'"')).Replace("name = `"LumaLAN`"`nversion = `"1.5.3`"","name = `"LumaLAN`"`nversion = `"$v`"")
+            $data = $data.Replace("`r","").Replace("name = `"LumaLAN`"`nversion = `"1.5.3`"","name = `"LumaLAN`"`nversion = `"$v`"")
+            Set-Content -NoNewline $file $data
+          }
+          $source = Get-Content -Raw src/network.rs
+          if (($source.Split('let data=msg?;').Length) -ne 2) {throw 'injection site'}
+          $source = $source.Replace('let data=msg?;', 'let data=msg?; if wire_bench::drop_rx(i).await {continue}')
+          Set-Content src/network.rs ($source + "`n" + (Get-Content -Raw ../.github/bench/soak.rs))
+          cargo test --locked wire_bench::traffic_loopback -- --nocapture
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Measure 7200 seconds
+        working-directory: candidate
+        env:
+          SOAK_SECS: '7200'
+        run: |
+          cargo test --locked wire_bench::traffic_loopback -- --nocapture | Tee-Object -FilePath soak.txt
+          if ($LASTEXITCODE) { exit 1 }
+          $result = Select-String -Path soak.txt -Pattern 'SOAK result'
+          if (!$result) { throw 'Missing result' }
+          $result.Line >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metrics-${{ matrix.version }}
+          path: candidate/soak.txt
