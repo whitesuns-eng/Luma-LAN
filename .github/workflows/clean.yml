@@ -1,0 +1,61 @@
+name: Clean 90 minute transport comparison
+on:
+  push:
+    branches: ['preview/1.5.3']
+    paths: ['.github/workflows/clean.yml','.github/bench/clean.rs']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 165
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['before','fixed']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ matrix.version == 'before' && 'f7f475174fa2ed55a26d4c8839f5517543bca9c3' || github.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Build transport and smoke test
+        working-directory: candidate
+        env:
+          SOAK_SECS: '52'
+        run: |
+          $v = '${{ matrix.version }}'
+          $fec = Get-Content -Raw src/fec.rs
+          if ($v -eq 'before') { $fec += Get-Content -Raw ../.github/bench/drift.rs }
+          $fec = $fec.Replace('as i32) < -127 {','as i32) < -127 { LATE.fetch_add(1,std::sync::atomic::Ordering::Relaxed);')
+          if (!$fec.Contains('LATE.fetch_add')) {throw 'counter missing'}
+          $fec += @'
+
+          pub static LATE:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+          #[test]
+          fn drift_report(){println!("DRIFT received={} sent=2000",drift_sample());}
+          '@
+          Set-Content -LiteralPath src/fec.rs -Value $fec
+          $source = Get-Content -Raw src/network.rs
+          Set-Content -LiteralPath src/network.rs -Value ($source + "`n" + (Get-Content -Raw ../.github/bench/clean.rs))
+          cargo test --locked drift_report -- --nocapture
+          if ($LASTEXITCODE) { exit 1 }
+          cargo test --locked wire_bench::traffic_loopback -- --nocapture
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Measure 5400 seconds
+        working-directory: candidate
+        env:
+          SOAK_SECS: '5400'
+        run: |
+          cargo test --locked wire_bench::traffic_loopback -- --nocapture | Tee-Object -FilePath clean.txt
+          if ($LASTEXITCODE) { exit 1 }
+          $result = Select-String -Path clean.txt -Pattern 'CLEAN result'
+          if (!$result) { throw 'Missing result' }
+          $result.Line >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metrics-${{ matrix.version }}
+          path: candidate/clean.txt

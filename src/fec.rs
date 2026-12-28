@@ -66,7 +66,7 @@ impl Stripe {
         } else {
             None
         };
-        self.group = self.group.wrapping_add(5);
+        self.group = self.group.wrapping_add(1);
         self.index = 0;
         self.start = None;
         self.parity.clear();
@@ -189,16 +189,15 @@ mod tests {
 // Keep parity at least four data frames away from the last protected frame.
 pub struct Encoder {
     stripes: [Stripe; 5],
+    next_group: u32,
     sent: u64,
     queue: std::collections::VecDeque<(u64, Instant, Vec<u8>)>,
 }
 impl Default for Encoder {
     fn default() -> Self {
         Self {
-            stripes: std::array::from_fn(|i| Stripe {
-                group: i as u32,
-                ..Default::default()
-            }),
+            stripes: std::array::from_fn(|_|Stripe::default()),
+            next_group: 0,
             sent: 0,
             queue: Default::default(),
         }
@@ -207,6 +206,12 @@ impl Default for Encoder {
 impl Encoder {
     pub fn encode(&mut self, frame: &[u8], width: u8) -> (Vec<u8>, Option<Vec<u8>>) {
         let lane = (self.sent % 5) as usize;
+        // Decoder has one 128-group window across all five stripes. Allocate
+        // IDs in opening order even when stripes time out at different rates.
+        if self.stripes[lane].index == 0 {
+            self.stripes[lane].group = self.next_group;
+            self.next_group = self.next_group.wrapping_add(1);
+        }
         self.sent += 1;
         let (d, p) = self.stripes[lane].encode(frame, width);
         if let Some(p) = p {
@@ -234,5 +239,34 @@ impl Encoder {
             }
         }
         out
+    }
+}
+
+// Model a slightly earlier timeout in one stripe, without losing any datagrams.
+#[cfg(test)]
+fn drift_sample()->usize {
+    let mut enc=Encoder::default();
+    let mut dec=Decoder::default();
+    let mut count=0;
+    for n in 0..2000u32 {
+        if n%10==5 {
+            enc.stripes[0].start=Some(Instant::now()-Duration::from_millis(130));
+            enc.stripes[0].flush(true);
+        }
+        let (frame,_)=enc.encode(&[42;32],10);
+        count+=dec.receive(&frame).len();
+    }
+    count
+}
+
+#[test]
+fn staggered_flush_preserves_data(){assert_eq!(drift_sample(),2000);}
+#[test]
+fn shared_group_wrap(){
+    let mut e=Encoder{next_group:u32::MAX-2,..Default::default()};
+    let mut d=Decoder::default();
+    for i in 0..300u32 {
+        let data=vec![i as u8;32];
+        assert_eq!(d.receive(&e.encode(&data,0).0),vec![data]);
     }
 }
