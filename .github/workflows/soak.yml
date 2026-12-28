@@ -31,12 +31,12 @@ jobs:
           foreach ($file in 'Cargo.lock','Cargo.toml') {
             $data = (Get-Content -Raw "../$file").Replace('version="1.5.3"',('version="'+$v+'"')).Replace("name = `"LumaLAN`"`nversion = `"1.5.3`"","name = `"LumaLAN`"`nversion = `"$v`"")
             $data = $data.Replace("`r","").Replace("name = `"LumaLAN`"`nversion = `"1.5.3`"","name = `"LumaLAN`"`nversion = `"$v`"")
-            Set-Content -NoNewline $file $data
+            Set-Content -LiteralPath $file -Value $data
           }
           $source = Get-Content -Raw src/network.rs
           if (($source.Split('let data=msg?;').Length) -ne 2) {throw 'injection site'}
           $source = $source.Replace('let data=msg?;', 'let data=msg?; if wire_bench::drop_rx(i).await {continue}')
-          Set-Content src/network.rs ($source + "`n" + (Get-Content -Raw ../.github/bench/soak.rs))
+          Set-Content -LiteralPath src/network.rs -Value ($source + "`n" + (Get-Content -Raw ../.github/bench/soak.rs))
           cargo test --locked wire_bench::traffic_loopback -- --nocapture
           if ($LASTEXITCODE) { exit 1 }
       - name: Measure 7200 seconds
