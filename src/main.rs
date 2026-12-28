@@ -10,6 +10,7 @@ mod manage;
 mod device;
 mod hud;
 mod ink;
+mod fps;
 mod tray;
 use std::collections::BTreeMap;
 mod advanced;
@@ -52,6 +53,7 @@ struct Room {
 }
 #[derive(Serialize, Deserialize)]
 struct Settings {
+    #[serde(default)] aero:bool,
     #[serde(default)]
     updates_disabled: bool,
     #[serde(default)] mirror:String,
@@ -73,7 +75,7 @@ struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            updates_disabled:false,mirror:String::new(),
+            aero:false,updates_disabled:false,mirror:String::new(),
             rooms: vec![],
             advanced: Default::default(),
             index: 0,
@@ -120,6 +122,7 @@ impl Settings {
     }
 }
 struct App {
+    frames:fps::Monitor,
     updates: updater::Updater,
     prefs: Settings,
     room: Room,
@@ -167,6 +170,7 @@ impl App {
         let active:Vec<_>=prefs.rooms.iter().enumerate().filter(|(_,r)|r.enabled).map(|(i,_)|i).collect();
         let target = prefs.startup();
         let mut a = Self {
+            frames:Default::default(),
             updates:Default::default(),
             prefs,
             room: Room {
@@ -317,7 +321,7 @@ impl App {
         self.save();
     }
     fn form(&mut self, ui: &mut egui::Ui) {
-        card().show(ui, |ui| {
+        card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.room.host, true, "Создать сеть");
@@ -403,13 +407,13 @@ impl App {
                     }
                     hits += 1;
                     let selected = self.prefs.index == i;
-                    card().inner_margin(0).show(ui, |ui| {
+                    card(ui).inner_margin(0).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 2.;
                         egui::Frame::new()
-                            .fill(if selected { INK } else { C::from_gray(52) })
+                            .fill(if aero(ui){if selected{C::from_rgb(0,109,166)}else{C::from_rgb(35,137,167)}}else if selected { INK } else { C::from_gray(52) })
                             .inner_margin(4)
-                            .corner_radius(0.)
+                            .corner_radius(if aero(ui){9.}else{0.})
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     let w = ui.available_width();
@@ -525,7 +529,7 @@ impl App {
                                 if res.hovered() {
                                     p.rect_filled(rect, 5., C::from_black_alpha(14));
                                 }
-                                let col = if x.on { GREEN } else { DIM };
+                                let col = if x.on && aero(ui){C::from_rgb(24,136,54)}else if x.on { GREEN } else { DIM };
                                 for b in 0..3 {
                                     let h = 5. + 4. * b as f32;
                                     p.rect_filled(
@@ -757,7 +761,8 @@ fn rows(r: &Room, st: Option<&Status>) -> Vec<Member> {
     }
     out
 }
-fn card() -> egui::Frame {
+fn card(ui:&egui::Ui) -> egui::Frame {
+    if aero(ui){return egui::Frame::new().inner_margin(9).fill(C::from_white_alpha(220)).corner_radius(10.).stroke(egui::Stroke::new(1.,C::WHITE))}
     egui::Frame::new()
         .stroke(egui::Stroke::new(1_f32, INK))
         .inner_margin(10)
@@ -783,6 +788,11 @@ fn field(ui: &mut egui::Ui, title: &str, v: &mut String, n: usize, hide: bool) {
 impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { self.updates.finish(); }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if self.prefs.advanced.record && !self.nets.is_empty(){
+            if let Some((a,b))=self.frames.tick(){
+                if let Some(n)=self.nets.values().next(){n.fps_event(a,b);}
+            }
+        }else{self.frames=Default::default();}
         self.updates.mirror.clone_from(&self.prefs.mirror);
         self.updates.tick(self.prefs.updates_disabled);
         let idle=ctx.input(|i|!i.focused)&&self.hud.is_none();
@@ -823,6 +833,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(PAPER).inner_margin(12))
             .show(ctx, |ui| {
+                if self.prefs.aero{sky(ui);}
                 ui.spacing_mut().item_spacing = egui::vec2(6., 6.);
                 ui.horizontal(|ui| {
                     let on = !self.prefs.paused;
@@ -861,6 +872,14 @@ impl eframe::App for App {
                             if tool(ui, 1, false, "Создать сеть или войти") {
                                 self.begin(true)
                             }
+                            ui.menu_button(R::new("Aa").strong(),|ui|{
+                                ui.label("Тема");
+                                for (value,name) in [(false,"Классическая"),(true,"Frutiger Aero")]{
+                                    if ui.selectable_label(self.prefs.aero==value,name).clicked(){
+                                        self.prefs.aero=value;dirty=true;ui.close_menu();
+                                    }
+                                }
+                            }).response.on_hover_text("Тема оформления");
                         }
                     });
                 });
@@ -868,7 +887,7 @@ impl eframe::App for App {
                     egui::vec2(ui.available_width(), 3.),
                     egui::Sense::hover(),
                 );
-                ui.painter().rect_filled(r, 0., INK);
+                ui.painter().rect_filled(r, 1., if aero(ui){C::from_white_alpha(190)}else{INK});
                 if !self.msg.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         if ui.small_button("×").clicked() {
@@ -881,6 +900,8 @@ impl eframe::App for App {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.label(R::new("НАСТРОЙКИ").strong().size(18.));
                         ui.separator();
+                        ui.label(self.frames.current.map_or_else(||"FPS · нет данных RTSS".to_string(),|n|format!("FPS · {n}")));
+                        ui.small("Для записи скачков FPS запусти RTSS и оставь игру активной. Порог — 25% и минимум 10 кадров/с.");
                         ui.label(R::new("СТАТИСТИКА").strong().monospace());
                         dirty |= ui
                             .checkbox(&mut self.prefs.hud, "Оверлей поверх игры")
@@ -994,7 +1015,7 @@ fn main() -> eframe::Result {
                 height: 64,
             })
             .with_inner_size([410., 468.])
-            .with_min_inner_size([354., 308.]),
+            .with_min_inner_size([380., 308.]),
         ..Default::default()
     };
     eframe::run_native(

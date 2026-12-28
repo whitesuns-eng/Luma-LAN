@@ -681,7 +681,7 @@ impl Router {
                 }
             }
             if new!=old{
-                b.guard.note(id,format!("route {} -> {}",guard::label(old),guard::label(new)));
+                b.guard.anomaly(id,format!("route {} -> {}",guard::label(old),guard::label(new)),opts.record);
                 if old.is_some() && opts.burst {b.guard.burst(id);}
             }
             match new {
@@ -696,6 +696,7 @@ impl Router {
                             s.switches += 1;
                             event(&mut s, format!(".{id} → {}", REG[i]));
                         } else if let Some(t) = b.down.remove(&id) {
+                            b.guard.anomaly(id,format!("reconnect after_ms={}",t.elapsed().as_millis()),opts.record);
                             s.restored += 1;
                             event(
                                 &mut s,
@@ -749,6 +750,7 @@ impl Router {
                             s.switches += 1;
                             event(&mut s, format!(".{id} через хоста"));
                         } else {
+                            b.guard.anomaly(id,"disconnect".into(),opts.record);
                             b.down.insert(id, Instant::now());
                             s.drops += 1;
                             event(&mut s, format!(".{id} нет ответа"));
@@ -908,7 +910,9 @@ async fn channel(
             b.lanes.remove(&(id, i));
             r.files.lock().unwrap().links.remove(&(id,i));
             b.guard.healthy.remove(&(id,i));b.guard.warm.remove(&(id,i));
-            b.guard.note(id,format!("closed {}",REG[i]));
+            let record=r.opts.lock().unwrap().record;
+            let remaining=b.lanes.keys().filter(|k|k.0==id).count();
+            b.guard.anomaly(id,format!("closed lane={i} remaining={remaining}"),record);
             if let Some(lease) = b.leases.get_mut(&id) {
                 lease.1 = Instant::now();
             }
@@ -917,6 +921,12 @@ async fn channel(
     c.close(0u32.into(), b"retry");
     result
 }
+fn quality_flags(ms:u64,base:f64,loss:f32,jitter:f32)->u8 {
+    u8::from(ms>=180 || (base>0. && ms as f64>=base+30. && ms as f64>=base*1.5))
+        | (u8::from(jitter>=15.)<<1) | (u8::from(loss>0.)<<2)
+}
+#[test]
+fn detect_quality(){assert_eq!(quality_flags(30,25.,0.,1.),0);assert_eq!(quality_flags(80,25.,1.,18.),7);}
 fn pulse_ms(h:&Health,age:u64,hot:bool)->u64 {
     if !hot {return 40}
     if age>=30 || h.jitter>=12. || h.loss>=2. {10} else {20}
@@ -946,6 +956,8 @@ async fn pump(
             }
         })))
     } else { None };
+    let mut flags=0u8;
+    let mut baseline=0f64;
     let mut previous_beat=Instant::now();
     let mut fast = tokio::time::interval(Duration::from_millis(20));
     fast.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1077,7 +1089,7 @@ async fn pump(
         previous_beat=Instant::now();
         if elapsed>850 {
             let mut b=r.board.lock().unwrap();
-            b.guard.note(id,format!("beat_interval_ms={elapsed} lane={i}"));
+            b.guard.anomaly(id,format!("beat_interval_ms={elapsed} lane={i}"),r.opts.lock().unwrap().record);
             b.guard.delayed=Some(Instant::now());
         }
         if last.elapsed().as_secs()>if h.ready{20+2*i as u64}else{40}{break}
@@ -1096,6 +1108,14 @@ async fn pump(
         let mut roster=None;
         {
         let mut b=r.board.lock().unwrap();
+        if h.ready {
+            let state=quality_flags(ms,baseline,h.loss,h.jitter);
+            if state!=flags{
+                b.guard.anomaly(id,format!("quality lane={i} ping_spike={} jitter_high={} probe_loss={} rtt_ms={ms} baseline_ms={baseline:.1} jitter_ms={:.1} probe_loss_pct={:.2}",state&1!=0,state&2!=0,state&4!=0,h.jitter,h.loss),opts.record);
+                flags=state;
+            }
+            baseline=if baseline==0.{ms.max(1) as f64}else{baseline*0.94+ms as f64*0.06};
+        }
         if opts.fec&&opts.burst&&b.guard.active(id){h.block=3;}
         if (r.hub||(!r.host&&id!=1))&&((!r.hub&&!opts.mesh)||b.directory.get(&id).and_then(|a|a.1.get(&i))!=Some(&c.remote_id())){break}
         let Some(p)=b.lanes.get_mut(&(id,i))else{break};

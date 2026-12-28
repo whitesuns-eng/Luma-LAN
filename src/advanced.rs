@@ -108,7 +108,7 @@ impl App {
             .changed();
         changed |= ui.checkbox(&mut o.burst,"Burst Protection · защита на 5 с").changed();
         ui.small("При простое проверки реже. Резервные маршруты используют короткие пробы и периодически проверяются полным пакетом.");
-        changed|=ui.checkbox(&mut o.record,"Сохранять снимки сбоев Black Box").changed();
+        changed|=ui.checkbox(&mut o.record,"Записывать сбои сети и FPS · Black Box").changed();
         changed|=ui.checkbox(&mut o.notify,"Уведомлять о подключении друзей").changed();
         changed|=ui.checkbox(&mut o.shield,"Блокировать службы Windows в туннеле").changed();
         changed|=ui.checkbox(&mut o.relay,"Резерв через доверенного участника").changed();
@@ -209,7 +209,7 @@ impl App {
             }
         }
         if !s.incident.is_empty(){ui.label(format!("Последний сбой · {}",s.incident));}
-        ui.small("В памяти 15 минут. Автоснимки · до 16 файлов в папке Incidents рядом с настройками.");
+        ui.small("В памяти 15 минут. Снимки и журнал · %LOCALAPPDATA%\\LumaLAN\\Incidents\\events.log");
         if !s.peers.contains_key(&p.peer) {
             p.peer = s.peers.keys().copied().next().unwrap_or_default();
         }

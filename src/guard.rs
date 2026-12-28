@@ -20,7 +20,7 @@ pub(super) struct Guard {
     records: VecDeque<(Instant,String)>,
 }
 impl Guard {
-    fn save(&self){
+    pub(super) fn save(&self){
         #[cfg(not(test))]
         {
             static WRITER:std::sync::OnceLock<std::sync::mpsc::SyncSender<String>>=std::sync::OnceLock::new();
@@ -39,6 +39,35 @@ impl Guard {
             });
             let data=self.records.iter().rev().take(512).collect::<Vec<_>>().into_iter().rev().map(|x|x.1.as_str()).collect::<Vec<_>>().join("\n");
             let _=tx.try_send(data);
+        }
+    }
+    pub(super) fn anomaly(&mut self,id:u8,msg:String,record:bool){
+        self.note(id,msg);
+        if !record{return}
+        #[cfg(not(test))]
+        {
+            static WRITER:std::sync::OnceLock<std::sync::mpsc::SyncSender<String>>=std::sync::OnceLock::new();
+            let tx=WRITER.get_or_init(||{
+                let (tx,rx)=std::sync::mpsc::sync_channel::<String>(2048);
+                std::thread::spawn(move||{
+                    use std::io::Write;
+                    let Ok(file)=crate::profile::file() else{return};
+                    let dir=file.with_file_name("Incidents");
+                    if std::fs::create_dir_all(&dir).is_err(){return}
+                    let path=dir.join("events.log");
+                    for line in rx {
+                        if path.metadata().is_ok_and(|m|m.len()>=2*1024*1024){
+                            for i in (1..=3).rev(){
+                                let from=if i==1{path.clone()}else{dir.join(format!("events-{}.log",i-1))};
+                                let _=std::fs::rename(from,dir.join(format!("events-{i}.log")));
+                            }
+                        }
+                        if let Ok(mut f)=std::fs::OpenOptions::new().create(true).append(true).open(&path){let _=writeln!(f,"{line}");}
+                    }
+                });
+                tx
+            });
+            if let Some((_,line))=self.records.back(){let _=tx.try_send(line.clone());}
         }
     }
     fn prune(&mut self){
@@ -106,7 +135,7 @@ impl Board{
                 bad_count+=1;
                 self.guard.healthy.remove(&lane);
                 if self.guard.stalled.insert(lane){
-                    self.guard.note(id,format!("stall {} gap_ms={age}",REG[i]));
+                    self.guard.anomaly(id,format!("stall {} gap_ms={age}",REG[i]),opts.record);
                     if old==Some(i){
                         event(s,format!(".{id} · {} нет ответа {age} мс",REG[i]));
                         if opts.burst {self.guard.burst(id);}
@@ -115,7 +144,7 @@ impl Board{
             }else{
                 self.guard.healthy.entry(lane).or_insert_with(Instant::now);
                 if self.guard.stalled.remove(&lane){
-                    self.guard.note(id,format!("recovered {}",REG[i]));
+                    self.guard.anomaly(id,format!("recovered {}",REG[i]),opts.record);
                 }
                 good_count+=1;
             }
@@ -135,12 +164,12 @@ impl Board{
                     self.guard.note(id,format!("incident_phase_ms={}",start.elapsed().as_millis()));
                 }
                 s.incident=if self.guard.delayed.is_some_and(|t|t.elapsed().as_secs()<2){"Пауза обработчика"}else if all{"Все маршруты без ответа"}else{"Потерян отдельный маршрут"}.into();
-                self.guard.note(id,format!("incident likely={cause} responsive={good_count} stalled={bad_count} observed={}",s.incident));
+                self.guard.anomaly(id,format!("incident likely={cause} responsive={good_count} stalled={bad_count} observed={}",s.incident),opts.record);
                 if opts.record {self.guard.save();}
             }
         } else if good_count>0 {
             if let Some((start,all_down))=self.guard.incidents.remove(&id) {
-                self.guard.note(id,format!("incident_end duration_ms={} all_down={all_down}",start.elapsed().as_millis()));
+                self.guard.anomaly(id,format!("incident_end duration_ms={} all_down={all_down}",start.elapsed().as_millis()),opts.record);
             }
         }
         let prev=self.guard.spare.remove(&id);
@@ -153,7 +182,7 @@ impl Board{
             let (queue,adapter)=self.guard.drops;
             if s.congested>queue || s.injection_drops>adapter {
                 s.incident=if s.injection_drops>adapter{"Потери на виртуальном адаптере"}else{"Переполнение очереди"}.into();
-                self.guard.note(0,format!("incident local queue_drops={} adapter_drops={}",s.congested.saturating_sub(queue),s.injection_drops.saturating_sub(adapter)));
+                self.guard.anomaly(0,format!("incident local queue_drops={} adapter_drops={}",s.congested.saturating_sub(queue),s.injection_drops.saturating_sub(adapter)),opts.record);
                 if opts.record {self.guard.save();}
             }
             self.guard.drops=(s.congested,s.injection_drops);
@@ -194,6 +223,10 @@ pub(super) fn label(i:Option<usize>)->&'static str{
     i.and_then(|n|REG.get(n).copied()).unwrap_or("—")
 }
 impl Network{
+    pub fn fps_event(&self,a:u32,b:u32){
+        let enabled=self.opts.lock().unwrap().record;
+        if enabled{self.board.lock().unwrap().guard.anomaly(0,format!("fps_{} from={a} to={b}",if b>a{"up"}else{"down"}),true);}
+    }
     pub fn pin(&self,id:u8,on:bool){
         let mut b=self.board.lock().unwrap();
         if on{
