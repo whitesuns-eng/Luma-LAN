@@ -76,7 +76,7 @@ mod wire_bench {
         for r in [&a,&b] {assert_eq!(r.board.lock().unwrap().lanes.len(),4);}
         let secs=std::env::var("SOAK_SECS").unwrap().parse::<u64>().unwrap();
         let start=Instant::now();START.set(start).unwrap();
-        let mut ping=Vec::new();let mut ticks=0u64;
+        let mut direct=Vec::new();let mut ping=Vec::new();let mut ticks=0u64;
         
         let before=stats(&a);
         let mut tick=tokio::time::interval(Duration::from_millis(20));
@@ -128,7 +128,13 @@ mod wire_bench {
             };
             if d[32]==77{
                 if k==1{let mut reply=d;reply.swap(15,19);b.route(reply,0);}
-                else{ping.push(start.elapsed().as_micros() as u64-u64::from_be_bytes(d[248..].try_into().unwrap()));}
+                else{
+                    let sent=u64::from_be_bytes(d[248..].try_into().unwrap());
+                    let elapsed=start.elapsed().as_micros() as u64-sent;
+                    ping.push(elapsed);
+                    let t=sent/1000;
+                    if !(43000..48000).contains(&(t%60000)) && !(245000..252000).contains(&t){direct.push(elapsed);}
+                }
                 continue
             }
             let j=u64::from_be_bytes(d[248..256].try_into().unwrap()) as usize;
@@ -144,6 +150,8 @@ mod wire_bench {
                 for r in [&a,&b]{println!("{}",format!("routes={} recovering={}",r.board.lock().unwrap().lanes.len(),r.view.lock().unwrap().recovering.len()));}
             }
         }
+        direct.sort_unstable();
+        println!("RESULT direct_available n={} p95us={} p99us={} over150={} total_over150={}",direct.len(),direct[direct.len()*95/100],direct[direct.len()*99/100],direct.iter().filter(|&&v|v>150000).count(),ping.iter().filter(|&&v|v>150000).count());
         ping.sort_unstable();
         let pct=|p:usize|ping[ping.len()*p/100];
         println!("RESULT {} ping_samples={} ping50us={} ping95us={} ping99us={} max_ping_us={}",env!("CARGO_PKG_VERSION"),ping.len(),pct(50),pct(95),pct(99),ping.last().unwrap());

@@ -211,7 +211,7 @@ impl Board{
                 let rising=self.guard.trend.get(&(id,i)).is_some_and(|t|t.2>=2);
                 let unstable=rising||p.h.jitter>=14. || p.h.loss>=2.5 || p.tx.capacity()<96;
                 if !alt.h.ready || Self::stale(alt) || alt.tx.is_closed() || alt.tx.capacity()<96{return self.pick(id,smart);}
-                if unstable && self.changed.get(&id).is_none_or(|t|t.elapsed().as_secs()>=4) && alt.h.score(0).saturating_add(18)<p.h.score(0)
+                if unstable && self.changed.get(&id).is_none_or(|t|t.elapsed().as_secs()>=8) && alt.h.score(0).saturating_add(30)<p.h.score(0)
                     && self.guard.healthy.get(&(id,j)).is_some_and(|t|t.elapsed()>=Duration::from_millis(600)){
                     return Some(j);
                 }
@@ -373,7 +373,7 @@ fn predictive_switch_avoids_jitter_before_timeout(){
     b.watch(1,&Options::default(),false,&mut Status::default());
     b.guard.healthy.insert((1,1),Instant::now()-Duration::from_millis(700));
     assert_eq!(b.guarded(1,true),Some(0));
-    b.changed.insert(1,Instant::now()-Duration::from_secs(5));
+    b.changed.insert(1,Instant::now()-Duration::from_secs(9));
     assert_eq!(b.guarded(1,true),Some(1));
     b.guard.pins.insert(1,0);assert_eq!(b.guarded(1,true),Some(0));
 }

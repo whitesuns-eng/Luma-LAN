@@ -154,13 +154,21 @@ impl Board {
         let Some(path)=self.lanes.get(&(id,i)) else {return false;};
         let age = path.ack.elapsed().as_millis();
         let deadline=if path.h.idle {520} else {30+(path.h.jitter as u128).min(25)};
-        let risk = age >= deadline || path.h.loss >= 3. || path.h.jitter >= 20.;
+        // Use a second copy for small datagrams while the active path is impaired.
+        // Never change the selected route for a single late frame.
+        let small=duplicate && (d.len()<=96 || (d.len()<=768&&d.get(9)==Some(&17)));
+        let faster=small && !self.guard.pins.contains_key(&id) &&
+            self.lanes.iter().any(|(&(who,j),alt)|who==id&&j!=i&&alt.h.ready
+                && !Self::stale(alt)&&!alt.tx.is_closed()&&alt.tx.capacity()>=96
+                &&alt.h.rtt.saturating_add(28)<path.h.rtt);
+        let impaired=path.h.loss>0. || path.h.jitter>=8. || faster;
+        let risk = age >= deadline || impaired;
         let window = self.protect.entry(id).or_insert(None);
         if risk && window.is_none_or(|t| t.elapsed().as_secs() >= 6) {
             *window = Some(Instant::now());
         }
         let mirror =
-            duplicate && (d.len()<=96 || (d.len()<=768&&d.get(9)==Some(&17))) && (self.guard.active(id) || age >= deadline || window.is_some_and(|t| t.elapsed().as_millis() < 850));
+            small && (self.guard.active(id) || risk || window.is_some_and(|t| t.elapsed().as_millis() < 1200));
         let counter = self.numbers.entry(id).or_default();
         *counter += 1;
         let mut packet = Vec::with_capacity(d.len() + 12);
@@ -172,7 +180,7 @@ impl Board {
         }else{packet};
         let sent=mirror && path.tx.try_send(packet.clone()).is_ok();
         if mirror || !sent {
-            let severe=duplicate && (path.h.loss>=8. || path.h.jitter>=35. || (age>=100 && !Self::stale(path)));
+            let severe=duplicate && (age>=65 || path.h.loss>=8. || path.h.jitter>=35. || (age>=100 && !Self::stale(path)));
             let mut delivered=sent;
             let mut copies=0;
             for j in self.backups(id,i).into_iter().flatten() {

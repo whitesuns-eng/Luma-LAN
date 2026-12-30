@@ -459,7 +459,7 @@ impl Board {
                 let locked = self
                     .changed
                     .get(&id)
-                    .is_some_and(|t| t.elapsed().as_millis() < 4000 && !(old==3 && best.1!=3));
+                    .is_some_and(|t| t.elapsed().as_millis() < 8000 && !(old==3 && best.1!=3));
                 if o.h.ready && !o.tx.is_closed()
                     && o.ack.elapsed().as_secs() < 6
                     && (Self::stale(p)
@@ -467,7 +467,7 @@ impl Board {
                         || (!Self::stale(o)
                             && (!smart
                                 || locked
-                                || o.h.score(0) <= p.h.score(0).saturating_add(45))))
+                                || o.h.score(0) <= p.h.score(0).saturating_add(if old==3 {20}else{68}))))
                 {
                     return Some(old);
                 }
