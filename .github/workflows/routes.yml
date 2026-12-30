@@ -1,4 +1,4 @@
-name: Route stress 1.5.6 before vs shared stall
+name: Compare fixed and adaptive relay
 on:
   push:
     branches: ['preview/1.5.6']
@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ matrix.version == 'before' && '052aed8e2ee3f79cebe95f25e41c807be8c5d71d' || github.sha }}
+          ref: ${{ matrix.version == 'before' && '390b9a855b5dd64e3818bcdb31d0cf919e21ee83' || github.sha }}
           path: candidate
           persist-credentials: false
       - name: Build transport and smoke test
@@ -28,6 +28,18 @@ jobs:
           SOAK_SECS: '12'
         run: |
           $source = Get-Content -Raw src/network.rs
+          if ('${{ matrix.version }}' -eq 'before') {
+            $source += "`nfn rank_relays(_: [[Option<u64>;3];4])->[usize;4]{[3,0,1,2]}`n"
+          } else {
+            $source += @'
+
+          #[tokio::test]
+          async fn public_relay_smoke(){
+              let ranking=relay_order().await;
+              println!("RELAY public runner preference {ranking:?}");
+          }
+          '@
+          }
           $pipe = @'
           let (sender,mut simulated)=mpsc::channel(4096);
           let wire=c.clone();
@@ -45,6 +57,10 @@ jobs:
           Set-Content -LiteralPath src/network.rs -Value ($source + "`n" + (Get-Content -Raw ../.github/bench/routes.rs))
           cargo test --locked wire_bench::traffic_loopback -- --nocapture
           if ($LASTEXITCODE) { exit 1 }
+          if ('${{ matrix.version }}' -eq 'fixed') {
+            cargo test --locked public_relay_smoke -- --nocapture
+            if ($LASTEXITCODE) { exit 1 }
+          }
       - name: Measure 300 seconds
         working-directory: candidate
         env:

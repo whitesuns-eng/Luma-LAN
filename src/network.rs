@@ -163,8 +163,56 @@ impl Drop for Monitor {
         self.0.abort();
     }
 }
+const REGIONS:[&str;4]=["euc1","use1","usw1","aps1"];
+fn region_url(i:usize)->String{
+    format!("https://{}-1.relay.n0.iroh-canary.iroh.link./",REGIONS[i])
+}
+fn rank_relays(samples:[[Option<u64>;3];4])->[usize;4]{
+    let mut order=[3,0,1,2];
+    order.sort_by_key(|&i|{
+        let mut v=samples[i].map(|x|x.unwrap_or(u64::MAX));
+        v.sort_unstable();
+        v[1]
+    });
+    order
+}
+async fn relay_order()->[usize;4]{
+    let Ok(client)=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_millis(850)).build() else{return [3,0,1,2]};
+    let mut tasks=tokio::task::JoinSet::new();
+    for i in 0..4{
+        let c=client.clone();
+        tasks.spawn(async move{
+            let mut times=[None;3];
+            for t in &mut times {
+                let start=Instant::now();
+                if let Ok(resp)=c.get(format!("{}/ping",region_url(i).trim_end_matches("./"))).send().await {
+                    if resp.status().is_success() {
+                        *t=Some(start.elapsed().as_millis() as u64);
+                        let _=resp.bytes().await;
+                    }
+                }
+            }
+            (i,times)
+        });
+    }
+    let mut samples=[[None;3];4];
+    let _=timeout(Duration::from_millis(2800),async{
+        while let Some(out)=tasks.join_next().await{if let Ok((i,t))=out{samples[i]=t;}}
+    }).await;
+    #[cfg(test)] println!("RELAY https_ms={samples:?}");
+    rank_relays(samples)
+}
+#[test]
+fn relay_selection_handles_failures(){
+    let mut v=[[Some(48),Some(46),Some(500)],[Some(92);3],[Some(155);3],[Some(209);3]];
+    assert_eq!(rank_relays(v)[0],0);
+    v[0]=[Some(1),None,None];assert_eq!(rank_relays(v)[0],1);
+    assert_eq!(rank_relays([[None;3];4])[0],3);
+}
 #[derive(Default,Clone)]
 struct Servers {
+    ranked:Option<[usize;4]>,
     urls:Vec<RelayUrl>,
     directory:Option<EndpointId>,
     device:Option<[u8;32]>,
@@ -246,10 +294,10 @@ async fn make_route(
     i: usize,
     servers:&Servers,
 ) -> Res<Route> {
-    let region = ["euc1", "use1", "usw1", "aps1"][i];
+    let region=if !host && i==3 {servers.ranked.map_or(i,|v|v[0])}else{i};
     let id = directory_key(&key,i);
     let relay:RelayUrl=if servers.urls.is_empty(){
-        format!("https://{region}-1.relay.n0.iroh-canary.iroh.link./").parse()?
+        region_url(region).parse()?
     }else{servers.urls[i%servers.urls.len()].clone()};
     let mut builder = Endpoint::builder()
         .clear_discovery()
@@ -512,6 +560,7 @@ struct Router {
     seed:[u8;32],
     servers:Servers,
     hub:bool,
+    hints:Arc<Mutex<BTreeMap<u8,(usize,Instant)>>>,
     local:Arc<Mutex<BTreeMap<usize,(Endpoint,EndpointAddr)>>>,
     host: bool,
     view: View,
@@ -523,7 +572,7 @@ impl Router {
     fn new(host: bool, nick: String, v: View, inject: Port, opts: Arc<Mutex<Options>>) -> Self {
         Self {
             host,files:Default::default(),relay:Default::default(),
-            replies:Default::default(),seed:[0;32],servers:Servers::default(),hub:false,local:Default::default(),
+            replies:Default::default(),seed:[0;32],servers:Servers::default(),hub:false,hints:Default::default(),local:Default::default(),
             view: v,
             board: Arc::new(Mutex::new(Board {
                 nick,
@@ -966,6 +1015,7 @@ async fn pump(
         })))
     } else { None };
     let mut flags=0u8;
+    let mut advertised:Option<(usize,Instant)>=None;
     let mut baseline=0f64;
     let mut previous_beat=Instant::now();
     let mut fast = tokio::time::interval(Duration::from_millis(20));
@@ -1056,6 +1106,9 @@ async fn pump(
         if data.len()<5{continue}
         let num=u32::from_be_bytes(data[1..5].try_into()?);
         match data[0]{
+        20 if r.servers.ranked.is_some() && data.len()==6 && data[1..5]==*b"LR56" && data[5]<4=>{
+            r.hints.lock().unwrap().insert(id,(data[5] as usize,Instant::now()));
+        }
         17..=19 if r.hub=>r.relay_in(id,&data),
         16 if data.len()==37 && r.hub && r.servers.directory.is_none()=>{
             let mut s=r.view.lock().unwrap();
@@ -1094,6 +1147,18 @@ async fn pump(
         }
         }
         _=beat.tick()=>{
+        if i!=3 && r.servers.ranked.is_some(){
+            let home=r.local.lock().unwrap().get(&3).and_then(|(_,a)|{
+                let u=a.relay_urls().next()?;
+                (0..4).find(|&j|region_url(j).parse::<RelayUrl>().ok().as_ref()==Some(u))
+            });
+            if let Some(j)=home{
+                if advertised.is_none_or(|(last,t)|last!=j||t.elapsed().as_secs()>=5){
+                    let _=emit(c,r,vec![20,b'L',b'R',b'5',b'6',j as u8]);
+                    advertised=Some((j,Instant::now()));
+                }
+            }
+        }
         let elapsed=previous_beat.elapsed().as_millis();
         previous_beat=Instant::now();
         if elapsed>850 {
@@ -1247,10 +1312,12 @@ async fn mesh_accept(ep: Endpoint, c: Connection, r: Router, i: usize) -> Res<()
     channel(ep, c, r, id, i, nick).await
 }
 async fn mesh_loop(index: usize, ep: Endpoint, base: EndpointAddr, r: Router) {
+    let mut attempts=BTreeMap::<u8,usize>::new();
     let mut jobs: BTreeMap<Lane, tokio::task::JoinHandle<()>> = Default::default();
     loop {
         sleep(Duration::from_millis(450)).await;
         jobs.retain(|_, h| !h.is_finished());
+        if index==3{let b=r.board.lock().unwrap();attempts.retain(|id,_|!b.lanes.contains_key(&(*id,3)));}
         if !r.hub && !r.opts.lock().unwrap().mesh {
             continue;
         }
@@ -1273,6 +1340,18 @@ async fn mesh_loop(index: usize, ep: Endpoint, base: EndpointAddr, r: Router) {
                 };
                 let mut addr = base.clone();
                 addr.id = remote;
+                if let Some(order)=r.servers.ranked.filter(|_|i==3){
+                    let hint=r.hints.lock().unwrap().get(&id).copied()
+                        .filter(|(_,t)|t.elapsed().as_secs()<16).map(|v|v.0);
+                    let attempt=attempts.entry(id).or_default();
+                    let mut list=order;
+                    if let Some(j)=hint{list.sort_by_key(|&k|k!=j);}
+                    let target=if *attempt%2==0{list[0]}else{list[1+(*attempt/2)%3]};
+                    *attempt=attempt.wrapping_add(1);
+                    if let Ok(url)=region_url(target).parse::<RelayUrl>(){
+                        addr=EndpointAddr::new(remote).with_relay_url(url);
+                    }
+                }
                 let ep = ep.clone();
                 let rc = r.clone();
                 let n = name.clone();
@@ -1280,7 +1359,7 @@ async fn mesh_loop(index: usize, ep: Endpoint, base: EndpointAddr, r: Router) {
                     (id, i),
                     tokio::spawn(async move {
                         if let Ok(Ok(c)) =
-                            timeout(Duration::from_secs(9), ep.connect(addr, ALPN)).await
+                            timeout(Duration::from_secs(if i==3&&rc.servers.ranked.is_some(){4}else{9}), ep.connect(addr, ALPN)).await
                         {
                             if let Ok(Ok(greeting)) =
                                 timeout(Duration::from_secs(4), read(&c,&rc)).await
@@ -1310,6 +1389,7 @@ async fn serve(routes: Vec<Route>, r: Router, k: [u8; 32], join: Arc<Join>) {
         let join = join.clone();
         tasks.spawn(async move{
 let online=p.online.clone();
+let mut config=r.servers.clone();
 loop{
 let mut children=tokio::task::JoinSet::new();
 if !r.host{
@@ -1355,7 +1435,8 @@ p.ep.close().await;drop(p);
 online.fetch_and(!(1<<i),Ordering::Relaxed);
 r.view.lock().unwrap().nat[i].clear();
 loop{
-match make_route(k,r.host,online.clone(),r.view.clone(),i,&r.servers).await{
+if i==3 {if let Some(order)=config.ranked.as_mut(){order.rotate_left(1);}}
+match make_route(k,r.host,online.clone(),r.view.clone(),i,&config).await{
 Ok(new)=>{p=new;break;}
 Err(_)=>sleep(Duration::from_secs(4)).await,
 }
@@ -1468,6 +1549,11 @@ async fn run(
     let k=if r.hub {*blake3::keyed_hash(&k,b"luma-hub-v2").as_bytes()}else{k};
     let join = Arc::new(identity(&room, &k));
     r.servers.device=Some(join.session);
+    if r.hub && r.servers.urls.is_empty(){
+        let order=relay_order().await;
+        r.servers.ranked=Some(order);
+        log(&format!("relay_preference region={}",REGIONS[order[0]]));
+    }
     let routes = paths(k, r.host, online, r.view.clone(),&r.servers).await?;
     log("startup_endpoints_bound");
     let endpoints: Vec<_> = routes.iter().map(|p| p.ep.clone()).collect();

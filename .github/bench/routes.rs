@@ -1,11 +1,13 @@
 #[cfg(test)]
 mod wire_bench {
     use super::*;
+    static REGION:std::sync::OnceLock<usize>=std::sync::OnceLock::new();
+    const REGION_RTT:[u64;4]=[94,192,284,418];
     static START:std::sync::OnceLock<Instant>=std::sync::OnceLock::new();
     pub(super) fn clock()->u64{START.get().map_or(0,|t|t.elapsed().as_millis() as u64)}
     pub(super) fn rtt(i:usize)->u64 {
         let t=clock()%60000;
-        let base=[105,50,47,418][i];
+        let base=[105,50,47,REGION_RTT[*REGION.get().unwrap()]][i];
         base+match (i,t){
             (1,15000..=21999)=>230,
             (2,18000..=22999)=>110,
@@ -41,6 +43,10 @@ mod wire_bench {
     fn stats(r:&Router)->Traffic{r.view.lock().unwrap().traffic.clone()}
     #[tokio::test(flavor="multi_thread",worker_threads=4)]
     async fn traffic_loopback(){
+        let samples=REGION_RTT.map(|ms|[Some(ms/2+45),Some(ms/2),Some(ms/2+1)]);
+        let route=rank_relays(samples)[0];
+        REGION.set(route).unwrap();
+        println!("RESULT region={route} simulated_rtt_ms={}",REGION_RTT[route]);
         let (mut a,mut a_rx)=node(1);let (mut b,mut b_rx)=node(2);
         a.hub=true;a.host=false;b.hub=true;
         a.board.lock().unwrap().lease([2;32],2);
@@ -76,7 +82,7 @@ mod wire_bench {
         for r in [&a,&b] {assert_eq!(r.board.lock().unwrap().lanes.len(),4);}
         let secs=std::env::var("SOAK_SECS").unwrap().parse::<u64>().unwrap();
         let start=Instant::now();START.set(start).unwrap();
-        let mut direct=Vec::new();let mut ping=Vec::new();let mut ticks=0u64;
+        let mut fallback=Vec::new();let mut direct=Vec::new();let mut ping=Vec::new();let mut ticks=0u64;
         
         let before=stats(&a);
         let mut tick=tokio::time::interval(Duration::from_millis(20));
@@ -133,6 +139,7 @@ mod wire_bench {
                     let elapsed=start.elapsed().as_micros() as u64-sent;
                     ping.push(elapsed);
                     let t=sent/1000;
+                    if (43500..47500).contains(&(t%60000)){fallback.push(elapsed);}
                     if !(43000..48000).contains(&(t%60000)) && !(245000..252000).contains(&t){direct.push(elapsed);}
                 }
                 continue
@@ -149,6 +156,11 @@ mod wire_bench {
                 println!("STALL at_us={now} dir={k} gap_us={delta} tx_gap_max={send_gap}");
                 for r in [&a,&b]{println!("{}",format!("routes={} recovering={}",r.board.lock().unwrap().lanes.len(),r.view.lock().unwrap().recovering.len()));}
             }
+        }
+        fallback.sort_unstable();
+        if secs>=60{
+            assert!(fallback.len()>=75);
+            println!("RESULT reserve_only samples={} median_us={} p95_us={} peak_us={}",fallback.len(),fallback[fallback.len()/2],fallback[fallback.len()*95/100],fallback.last().unwrap());
         }
         direct.sort_unstable();
         println!("RESULT direct_available n={} p95us={} p99us={} over150={} total_over150={}",direct.len(),direct[direct.len()*95/100],direct[direct.len()*99/100],direct.iter().filter(|&&v|v>150000).count(),ping.iter().filter(|&&v|v>150000).count());
