@@ -101,14 +101,14 @@ impl Router {
 }
 impl Board {
     fn limit(p: &Path) -> u64 {
-        if p.h.idle {return 760;}
-        (45 + p.h.rtt.saturating_sub(50)/4 + (p.h.jitter as u64).min(50)*2).min(220)
+        let budget=(p.h.rtt.min(800)*2+45+(p.h.jitter as u64).min(100)*3).clamp(115,1800);
+        if p.h.idle {budget.max(950)} else {budget}
     }
     pub(super) fn stale(p: &Path) -> bool {
         p.ack.elapsed().as_millis() >= Self::limit(p) as u128
     }
     pub(super) fn silent(&self,id:u8)->bool {
-        !self.lanes.iter().any(|(&(who,_),p)|who==id&&p.h.ready&&!p.tx.is_closed()&&p.ack.elapsed()<Duration::from_millis(if p.h.idle{760}else{250}))
+        !self.lanes.iter().any(|(&(who,_),p)|who==id&&p.h.ready&&!p.tx.is_closed()&&p.ack.elapsed()<Duration::from_millis(Self::limit(p).max(250)))
     }
     // Never replay a long outage. Only retain recent unfragmented unicast UDP.
     pub(super) fn hold_recent(&mut self,id:u8,d:&[u8]){
@@ -131,9 +131,9 @@ impl Board {
         let primary=current.and_then(|i|self.lanes.get(&(id,i)).map(|p|(i,p)));
         // Hand off to a confirmed warm path before the watchdog retires the primary.
         let early=primary.is_some_and(|(i,p)|!p.h.idle && !self.guard.pins.contains_key(&id)
-            && p.ack.elapsed().as_millis()>=u128::from((p.h.rtt/3+10+(p.h.jitter as u64)).clamp(20,150))
+            && p.ack.elapsed().as_millis()>=u128::from(Self::limit(p)*4/5)
             && self.guard.spare.get(&id).is_some_and(|&j|j!=i && self.lanes.get(&(id,j)).is_some_and(|a|
-               a.h.ready&&a.ack.elapsed().as_millis()<25&&a.tx.capacity()>=96&&!a.tx.is_closed())));
+               a.h.ready&&a.h.rtt<=p.h.rtt.saturating_add(35)&&a.ack.elapsed().as_millis()<25&&a.tx.capacity()>=96&&!a.tx.is_closed())));
         let preferred=primary.filter(|(_,p)| p.h.ready&&!Self::stale(p)&&!p.tx.is_closed()&&p.tx.capacity()>=64);
         let chosen=if early{self.guard.spare.get(&id).copied()}else{preferred.map(|(i,_)|i)}
             .or_else(||self.backups(id,current.unwrap_or(usize::MAX))[0])

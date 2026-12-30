@@ -442,13 +442,13 @@ impl Board {
     }
     fn pick(&self, id: u8, smart: bool) -> Option<usize> {
         let choices = self.lanes.iter().filter(|((n, _), v)| {
-            *n == id && v.h.ready && v.ack.elapsed() < Duration::from_secs(6)
+            *n == id && !v.tx.is_closed() && v.h.ready && v.ack.elapsed() < Duration::from_secs(6)
         });
         let (best, p) = choices.min_by_key(|(k, p)| {
             (
                 Self::stale(p),
                 if smart {
-                    p.h.score(p.ack.elapsed().as_secs())
+                    p.h.score(p.ack.elapsed().as_secs()).saturating_add(if k.1==3||p.h.kind=="RELAY"{40}else{0})
                 } else {
                     k.1 as u32
                 },
@@ -459,8 +459,8 @@ impl Board {
                 let locked = self
                     .changed
                     .get(&id)
-                    .is_some_and(|t| t.elapsed().as_millis() < 2600);
-                if o.h.ready
+                    .is_some_and(|t| t.elapsed().as_millis() < 4000 && !(old==3 && best.1!=3));
+                if o.h.ready && !o.tx.is_closed()
                     && o.ack.elapsed().as_secs() < 6
                     && (Self::stale(p)
                         || (locked && !Self::stale(o))
@@ -656,6 +656,15 @@ impl Router {
                 }
             }
             let mut new = b.guarded(id, opts.smart);
+            if self.hub && opts.smart && !b.selected.contains_key(&id) && !b.down.contains_key(&id) {
+                if let Some(i)=new {
+                    let elapsed=b.guard.startup.entry(id).or_insert_with(Instant::now).elapsed();
+                    if elapsed<Duration::from_millis(650){continue}
+                    let rtt=b.lanes[&(id,i)].h.rtt;
+                    b.guard.anomaly(id,format!("initial_choice lane={i} rtt_ms={rtt}"),opts.record);
+                    b.guard.startup.remove(&id);
+                }else{b.guard.startup.remove(&id);}
+            }
             let old = b.selected.get(&id).copied();
             if !self.hub && !self.host && id != 1 {
                 if !opts.mesh {
@@ -1240,7 +1249,7 @@ async fn mesh_accept(ep: Endpoint, c: Connection, r: Router, i: usize) -> Res<()
 async fn mesh_loop(index: usize, ep: Endpoint, base: EndpointAddr, r: Router) {
     let mut jobs: BTreeMap<Lane, tokio::task::JoinHandle<()>> = Default::default();
     loop {
-        sleep(Duration::from_secs(2)).await;
+        sleep(Duration::from_millis(450)).await;
         jobs.retain(|_, h| !h.is_finished());
         if !r.hub && !r.opts.lock().unwrap().mesh {
             continue;
@@ -1277,11 +1286,17 @@ async fn mesh_loop(index: usize, ep: Endpoint, base: EndpointAddr, r: Router) {
                                 timeout(Duration::from_secs(4), read(&c,&rc)).await
                             {
                                 if greeting == b"mesh" {
-                                    let _ = channel(ep, c, rc, id, i, n).await;
+                                    let enabled=rc.opts.lock().unwrap().record;
+                                    rc.board.lock().unwrap().guard.anomaly(id,format!("mesh_connected lane={i}"),enabled);
+                                    let _ = channel(ep, c, rc.clone(), id, i, n).await;
+                                    sleep(Duration::from_millis(250)).await;
+                                    return;
                                 }
                             }
                         }
-                        sleep(Duration::from_millis(900+100*i as u64)).await;
+                        let enabled=rc.opts.lock().unwrap().record;
+                        rc.board.lock().unwrap().guard.anomaly(id,format!("mesh_retry lane={i}"),enabled);
+                        sleep(Duration::from_millis(650+150*i as u64)).await;
                     }),
                 );
             }
@@ -1442,6 +1457,8 @@ async fn run(
     online: Arc<AtomicU8>,
     incoming: mpsc::Receiver<Vec<u8>>,
 ) -> Res<()> {
+    let logger=r.clone();let log=|msg:&str|{let enabled=logger.opts.lock().unwrap().record;logger.board.lock().unwrap().guard.anomaly(0,msg.into(),enabled);};
+    log("startup_begin");
     let k = derive(&room.name, &room.password);
     {
         let mut s = r.view.lock().unwrap();
@@ -1452,6 +1469,7 @@ async fn run(
     let join = Arc::new(identity(&room, &k));
     r.servers.device=Some(join.session);
     let routes = paths(k, r.host, online, r.view.clone(),&r.servers).await?;
+    log("startup_endpoints_bound");
     let endpoints: Vec<_> = routes.iter().map(|p| p.ep.clone()).collect();
     let _directory=r.hub.then(||hub::spawn(r.clone(),k,join.clone(),room.host));
     let worker = Monitor(tokio::spawn(serve(routes, r.clone(), k, join)));
@@ -1462,9 +1480,11 @@ async fn run(
         }
         sleep(Duration::from_millis(150)).await;
     };
+    log("startup_address_assigned");
     let _device = match attach(r.clone(), incoming, my).await {
-        Ok(d) => d,
+        Ok(d) => {log("startup_adapter_ready");d},
         Err(e) => {
+            log("startup_adapter_failed");
             drop(worker);
             for ep in endpoints {
                 ep.close().await;

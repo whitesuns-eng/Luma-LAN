@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Guard {
+    pub(super) startup:BTreeMap<u8,Instant>,
     trend:BTreeMap<Lane,(f32,f32,u8)>,
     pub(super) pins: BTreeMap<u8,usize>,
     pub(super) spare: BTreeMap<u8,usize>,
@@ -56,8 +57,8 @@ impl Guard {
                     if std::fs::create_dir_all(&dir).is_err(){return}
                     let path=dir.join("events.log");
                     for line in rx {
-                        if path.metadata().is_ok_and(|m|m.len()>=2*1024*1024){
-                            for i in (1..=3).rev(){
+                        if path.metadata().is_ok_and(|m|m.len()>=8*1024*1024){
+                            for i in (1..=7).rev(){
                                 let from=if i==1{path.clone()}else{dir.join(format!("events-{}.log",i-1))};
                                 let _=std::fs::rename(from,dir.join(format!("events-{i}.log")));
                             }
@@ -97,8 +98,8 @@ impl Board{
         for (&(who,i),p) in &self.lanes {
             if who!=id || i==exclude || !p.h.ready || Self::stale(p) || p.tx.is_closed() || p.tx.capacity()<64 {continue}
             let verified=self.guard.warm.get(&(id,i)).is_some_and(|t|t.elapsed()<Duration::from_secs(3));
-            let penalty=if matches!(kind,"P2P"|"RELAY") && kind==p.h.kind {120} else {0};
-            let rank=(p.h.score(0).saturating_add(penalty+if verified{0}else{200}),i);
+            let penalty=if matches!(kind,"P2P"|"RELAY") && kind==p.h.kind {8} else {0};
+            let rank=(p.h.score(0).saturating_add(penalty+if verified{0}else{12}),i);
             if candidates[0].is_none_or(|v|rank<v) {candidates[1]=candidates[0];candidates[0]=Some(rank);}
             else if candidates[1].is_none_or(|v|rank<v){candidates[1]=Some(rank);}
         }
@@ -111,7 +112,7 @@ impl Board{
         let Some(p)=self.lanes.get(&(id,i)) else{return false};
         if p.connection!=tag || !p.h.ready {return false}
         let healthy=self.lanes.iter().any(|(&(who,j),alt)|who==id&&j!=i&&alt.h.ready&&!Self::stale(alt)&&!alt.tx.is_closed());
-        let limit=if healthy {1200+100*i as u64} else {6500+350*i as u64};
+        let limit=if healthy {(1650+100*i as u64).max(Self::limit(p)*3)} else {6500+350*i as u64};
         p.ack.elapsed()>=Duration::from_millis(limit)
     }
     pub(super) fn watch(&mut self,id:u8,opts:&Options,sample:bool,s:&mut Status){
@@ -210,8 +211,8 @@ impl Board{
                 let rising=self.guard.trend.get(&(id,i)).is_some_and(|t|t.2>=2);
                 let unstable=rising||p.h.jitter>=14. || p.h.loss>=2.5 || p.tx.capacity()<96;
                 if !alt.h.ready || Self::stale(alt) || alt.tx.is_closed() || alt.tx.capacity()<96{return self.pick(id,smart);}
-                if unstable && alt.h.score(0).saturating_add(18)<p.h.score(0)
-                    && self.guard.healthy.get(&(id,j)).is_some_and(|t|t.elapsed()>=Duration::from_millis(100)){
+                if unstable && self.changed.get(&id).is_none_or(|t|t.elapsed().as_secs()>=4) && alt.h.score(0).saturating_add(18)<p.h.score(0)
+                    && self.guard.healthy.get(&(id,j)).is_some_and(|t|t.elapsed()>=Duration::from_millis(600)){
                     return Some(j);
                 }
             }
@@ -352,13 +353,26 @@ fn pulse_budget_and_recent_udp(){
     assert_eq!(q.try_recv().unwrap().last(),Some(&6));
 }
 #[test]
+fn direct_path_tolerates_brief_ack_gap(){
+    let mut b=Board::default();let (mut p,_p)=path(47);let(mut d,_d)=path(418);
+    p.h.kind="P2P";d.h.kind="RELAY";
+    p.ack=Instant::now()-Duration::from_millis(60);
+    b.lanes.insert((1,2),p);b.lanes.insert((1,3),d);b.selected.insert(1,2);
+    b.watch(1,&Options::default(),false,&mut Status::default());
+    assert_eq!(b.guarded(1,true),Some(2));
+    b.lanes.get_mut(&(1,2)).unwrap().ack=Instant::now()-Duration::from_millis(400);
+    assert_eq!(b.guarded(1,true),Some(3));
+}
+#[test]
 fn predictive_switch_avoids_jitter_before_timeout(){
     let mut b=Board::default();let (mut a,_a)=path(30);let(c,_c)=path(55);
     a.h.jitter=25.;
     b.lanes.insert((1,0),a);b.lanes.insert((1,1),c);b.selected.insert(1,0);
     b.changed.insert(1,Instant::now());
     b.watch(1,&Options::default(),false,&mut Status::default());
-    b.guard.healthy.insert((1,1),Instant::now()-Duration::from_millis(150));
+    b.guard.healthy.insert((1,1),Instant::now()-Duration::from_millis(700));
+    assert_eq!(b.guarded(1,true),Some(0));
+    b.changed.insert(1,Instant::now()-Duration::from_secs(5));
     assert_eq!(b.guarded(1,true),Some(1));
     b.guard.pins.insert(1,0);assert_eq!(b.guarded(1,true),Some(0));
 }

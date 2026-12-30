@@ -152,6 +152,10 @@ async fn directory(r:Router,k:[u8;32],j:Arc<Join>,creator:bool){
         if r.servers.directory.is_some(){sleep(Duration::from_secs(3)).await;continue}
         if !r.view.lock().unwrap().blocked.is_empty(){sleep(Duration::from_secs(3)).await;continue}
         misses+=1;
+        if misses==1 || misses%10==0 {
+            let enabled=r.opts.lock().unwrap().record;
+            r.board.lock().unwrap().guard.anomaly(0,format!("directory_retry attempts={misses}"),enabled);
+        }
         let promote=if my==0 {creator || (j.preferred>0 && misses>=3)} else {eligible && misses>=2 && elected(&r.board.lock().unwrap())};
         if promote {
             if snapshot.policy.owner.is_empty(){
