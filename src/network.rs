@@ -1510,11 +1510,13 @@ mod tests {
     #[test]
     fn routing() {
         let mut b = Board::default();
+        let mut receivers=Vec::new();
         for (i, rtt) in [40, 35].into_iter().enumerate() {
+            let (tx,rx)=mpsc::channel(256);receivers.push(rx);
             b.lanes.insert(
                 (2, i),
                 Path {
-                    tx: mpsc::channel(1).0,
+                    tx,
                     remote: SecretKey::from_bytes(&[8; 32]).public(),
                     name: String::new(),
                     connection: i,
@@ -1534,6 +1536,7 @@ mod tests {
         assert_eq!(b.pick(2, false), Some(0));
         b.lanes.get_mut(&(2, 0)).unwrap().ack = Instant::now() - Duration::from_secs(4);
         assert_eq!(b.pick(2, false), Some(1));
+        drop(receivers);assert_eq!(b.pick(2,true),None);
     }
     async fn wait(r: &Router, id: u8) {
         for _ in 0..220 {

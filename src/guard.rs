@@ -303,7 +303,8 @@ fn two_warm_reserves_and_adaptive_copies(){
         b.lanes.insert((1,i),p);queues.push(q);
     }
     b.selected.insert(1,0);b.watch(1,&Options::default(),false,&mut Status::default());
-    assert_eq!(b.guard.spare[&1],2);
+    assert_eq!(b.guard.spare[&1],1); // prefer the lower latency direct backup
+    assert_eq!(b.guard.second[&1],2); // relay remains warm
     assert!(b.warming(1,1)&&b.warming(1,2));
     b.lanes.get_mut(&(1,0)).unwrap().h.loss=10.;
     assert!(b.forward(1,vec![42;64],true));
