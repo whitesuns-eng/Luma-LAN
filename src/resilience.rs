@@ -100,7 +100,7 @@ impl Router {
     }
 }
 impl Board {
-    fn limit(p: &Path) -> u64 {
+    pub(super) fn limit(p: &Path) -> u64 {
         let budget=(p.h.rtt.min(800)*2+45+(p.h.jitter as u64).min(100)*3).clamp(115,1800);
         if p.h.idle {budget.max(950)} else {budget}
     }
