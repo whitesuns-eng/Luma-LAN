@@ -161,7 +161,12 @@ impl Board {
             self.lanes.iter().any(|(&(who,j),alt)|who==id&&j!=i&&alt.h.ready
                 && !Self::stale(alt)&&!alt.tx.is_closed()&&alt.tx.capacity()>=96
                 &&alt.h.rtt.saturating_add(28)<path.h.rtt);
-        let impaired=path.h.loss>0. || path.h.jitter>=8. || faster;
+        let impaired=path.h.loss>=2. || path.h.jitter>=14. || faster;
+        // A shared direct-path stall can leave two apparently fresh but
+        // unreachable backups ahead of the independent relay in the ranking.
+        let shared=small && i!=3 && age>=48 && !path.h.idle &&
+            !self.lanes.iter().any(|(&(who,j),p)|who==id&&j!=3&&p.h.ready&&!p.tx.is_closed()
+                &&p.ack.elapsed().as_millis()<45);
         let risk = age >= deadline || impaired;
         let window = self.protect.entry(id).or_insert(None);
         if risk && window.is_none_or(|t| t.elapsed().as_secs() >= 6) {
@@ -180,10 +185,14 @@ impl Board {
         }else{packet};
         let sent=mirror && path.tx.try_send(packet.clone()).is_ok();
         if mirror || !sent {
-            let severe=duplicate && (age>=65 || path.h.loss>=8. || path.h.jitter>=35. || (age>=100 && !Self::stale(path)));
+            let severe=duplicate && (path.h.loss>=8. || path.h.jitter>=35. || (age>=100 && !Self::stale(path)));
             let mut delivered=sent;
             let mut copies=0;
-            for j in self.backups(id,i).into_iter().flatten() {
+            let mut ranked=self.backups(id,i);
+            if shared && self.lanes.get(&(id,3)).is_some_and(|p|p.h.ready&&!Self::stale(p)&&p.tx.capacity()>=96&&!p.tx.is_closed()){
+                ranked=[Some(3),ranked.into_iter().flatten().find(|&j|j!=3)];
+            }
+            for j in ranked.into_iter().flatten() {
                 let alt=&self.lanes[&(id,j)];
                 if alt.tx.try_send(packet.clone()).is_ok() {
                     if delivered {copies+=1;}

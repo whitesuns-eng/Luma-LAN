@@ -1,4 +1,4 @@
-name: Route stress 1.5.6 before vs tuned
+name: Route stress 1.5.6 before vs shared stall
 on:
   push:
     branches: ['preview/1.5.6']
