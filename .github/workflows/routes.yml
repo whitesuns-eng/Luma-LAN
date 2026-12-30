@@ -1,0 +1,61 @@
+name: Route stress 1.5.5 vs 1.5.6
+on:
+  push:
+    branches: ['preview/1.5.6']
+    paths: ['.github/workflows/routes.yml','.github/bench/routes.rs']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['before','fixed']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ matrix.version == 'before' && 'ad038a7afee2a76489b89c1362e4d044928110c2' || github.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Build transport and smoke test
+        working-directory: candidate
+        env:
+          SOAK_SECS: '12'
+        run: |
+          $source = Get-Content -Raw src/network.rs
+          $pipe = @'
+          let (sender,mut simulated)=mpsc::channel(4096);
+          let wire=c.clone();
+          let _pipe=Monitor(tokio::spawn(async move{
+              while let Ok(bytes)=wire.read_datagram().await{
+                  if let Some(wait)=wire_bench::delay(i,id){
+                      let tx=sender.clone();
+                      tokio::spawn(async move{sleep(wait).await;let _=tx.send(bytes).await;});
+                  }
+              }
+          }));
+          '@
+          $source=$source.Replace('// Never block datagrams',$pipe+"`n    // Never block datagrams").Replace('msg=c.read_datagram()=>{','msg=simulated.recv()=>{').Replace('let data=msg?;','let Some(data)=msg else{break};').Replace('let ms=c.rtt().as_millis()as u64;', 'let ms=wire_bench::rtt(i);')
+          if (!$source.Contains('msg=simulated.recv()') -or !$source.Contains('let ms=wire_bench::rtt(i)')) { throw 'injection site missing' }
+          Set-Content -LiteralPath src/network.rs -Value ($source + "`n" + (Get-Content -Raw ../.github/bench/routes.rs))
+          cargo test --locked wire_bench::traffic_loopback -- --nocapture
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Measure 300 seconds
+        working-directory: candidate
+        env:
+          SOAK_SECS: '300'
+        run: |
+          cargo test --locked wire_bench::traffic_loopback -- --nocapture | Tee-Object -FilePath routes.txt
+          if ($LASTEXITCODE) { exit 1 }
+          $result = Select-String -Path routes.txt -Pattern 'RESULT'
+          if (!$result) { throw 'Missing result' }
+          $result.Line >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metrics-${{ matrix.version }}
+          path: candidate/routes.txt
