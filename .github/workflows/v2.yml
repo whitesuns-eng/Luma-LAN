@@ -1,4 +1,4 @@
-name: Relay comparison against 2.0 Preview
+name: Confirmed standby comparison against 2.0 Preview
 on:
   push:
     branches: ['preview/2.0.0']
@@ -56,6 +56,16 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           $result = Select-String -Path routes.txt -Pattern 'RESULT'
           if (!$result) { throw 'Missing result' }
+          $events = @{}
+          foreach ($line in (Get-Content routes.txt)) {
+            if ($line -match 'SWITCH t=(\d+) peer=(\d+) Some\(\d+\) -> Some\(3\)') {
+              $time = [int]$Matches[1]
+              $key = "$([math]::Floor($time/60000))-$($Matches[2])"
+              $offset = $time % 60000 - 43000
+              if ($offset -ge 0 -and $offset -lt 5000 -and !$events.ContainsKey($key)) { $events[$key]=$offset }
+            }
+          }
+          Write-Host "MEASURE selection_ms=$($events | ConvertTo-Json -Compress)"
           $result.Line >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         with:

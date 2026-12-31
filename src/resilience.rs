@@ -198,7 +198,7 @@ impl Board {
                     if delivered {copies+=1;}
                     delivered=true;
                     // A confirmed healthy backup already carries a second copy.
-                    if !severe || (alt.h.loss<1. && alt.h.jitter<10. && alt.ack.elapsed().as_millis()<45) {break}
+                    if !severe || (alt.h.progress.is_some_and(|(_,t)|t.elapsed().as_millis()<55) && alt.h.loss<1. && alt.h.jitter<10. && alt.ack.elapsed().as_millis()<45) {break}
                 }
             }
             if copies>0 {*self.guard.copies.entry(id).or_default()+=copies;}

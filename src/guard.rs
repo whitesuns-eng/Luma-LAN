@@ -224,8 +224,8 @@ impl Board{
                             continue
                         }
                         paths+=1;
-                        stalled &= p.h.progress.is_some_and(|(_,t)|t.elapsed().as_millis()>=35)
-                            && p.ack.elapsed().as_millis()>=15 && p.h.inbound.is_some_and(|t|t.elapsed().as_millis()>=12);
+                        stalled &= p.h.progress.is_some_and(|(_,t)|t.elapsed().as_millis()>=32)
+                            && p.ack.elapsed().as_millis()>=12 && p.h.inbound.is_some_and(|t|t.elapsed().as_millis()>=10);
                         // Late probe replies alone do not imply a silent tunnel.
                         quiet &= p.ack.elapsed().as_millis()>=40 &&
                             p.h.inbound.is_some_and(|t|t.elapsed().as_millis()>=40);
@@ -350,6 +350,11 @@ fn two_warm_reserves_and_adaptive_copies(){
     assert_eq!(queues[2].try_recv().unwrap(),frame);
     b.forward(1,vec![42;64],false);
     assert_eq!(queues[1].len()+queues[2].len(),0);
+    b.lanes.get_mut(&(1,1)).unwrap().h.progress=Some((5,Instant::now()));
+    assert!(b.forward(1,vec![42;64],true));
+    assert_eq!(queues[0].len(),1);
+    assert_eq!(queues[1].len(),1);
+    assert_eq!(queues[2].len(),0);
 }
 #[test]
 fn watchdog_and_incident_phases(){
