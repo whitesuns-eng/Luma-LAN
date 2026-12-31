@@ -113,7 +113,7 @@ fn letter(i:Option<usize>)->&'static str{i.and_then(|i|["A","B","C","D"].get(i).
 #[derive(Default)]
 pub struct Center{
     pub room:Option<usize>,pub peer:u8,
-    tab:usize,range:u64,session:u64,token:String,
+    metric:usize,tab:usize,range:u64,session:u64,token:String,
     test:Option<Instant>,finished:Option<Stats>,baseline:Option<Stats>,
     focus:Option<Instant>,notice:String,
 }
@@ -139,6 +139,27 @@ impl Center{
         egui::ComboBox::from_id_salt("pulse-peer").selected_text(display(self.peer)).show_ui(ui,|ui|{
             for &id in items.keys(){ui.selectable_value(&mut self.peer,id,display(id));}
         });
+        if self.tab==1 {
+            ui.small("Связи с этого ПК · выбери участника");
+            let cols=(ui.available_width()/58.).floor().clamp(1.,8.) as usize;
+            for group in items.keys().copied().collect::<Vec<_>>().chunks(cols){
+                let (area,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),74.),egui::Sense::hover());
+                let root=area.center_top()+egui::vec2(0.,10.);
+                let painter=ui.painter();
+                painter.text(root,egui::Align2::CENTER_CENTER,"Вы",egui::FontId::proportional(13.),ui.visuals().text_color());
+                for (i,&id) in group.iter().enumerate(){
+                    let node=egui::pos2(area.left()+area.width()*(i as f32+0.5)/group.len() as f32,area.bottom()-19.);
+                    let live=items[&id].1.back().filter(|r|r.at.elapsed().as_secs()<3&&s.peers.contains_key(&id)&&!s.recovering.contains_key(&id)).and_then(|r|r.best());
+                    let color=match live{Some(l) if l.relay=>C::from_rgb(50,139,220),Some(_)=>C::from_rgb(40,161,118),None=>DIM};
+                    let rect=egui::Rect::from_center_size(node,egui::vec2(53.,32.));
+                    painter.line_segment([root+egui::vec2(0.,9.),rect.center_top()],(if id==self.peer{2.5}else{1.},color));
+                    painter.rect_filled(rect,4.,if self.peer==id{color}else{C::from_rgb(39,48,57)});
+                    painter.text(node,egui::Align2::CENTER_CENTER,format!(".{id}"),egui::FontId::monospace(14.),C::WHITE);
+                    if ui.interact(rect,ui.id().with(("map",id)),egui::Sense::click()).on_hover_text(display(id)).clicked(){self.peer=id;}
+                }
+            }
+            ui.small("Зелёный — канал · синий — Relay · серый — нет данных");
+        }
         let (token,records)=&items[&self.peer];
         if old!=self.peer||self.session!=s.session||self.token!=*token{
             self.token=token.clone();self.session=s.session;
@@ -181,7 +202,10 @@ impl Center{
                     if fresh{ui.label(insight(z));}
                     metrics(ui,z);
                 });
-                chart(ui,&data,&mut self.focus);
+                ui.horizontal_wrapped(|ui|{
+                    for (i,title) in ["Пинг","Джиттер","Потери"].iter().enumerate(){ui.selectable_value(&mut self.metric,i,*title);}
+                });
+                chart(ui,&data,&mut self.focus,self.metric);
                 if ui.button("Проверить связь за 30 с").clicked(){self.tab=3;if fresh&&self.test.is_none(){self.test=Some(now);self.finished=None;}}
                 ui.collapsing("Как считается оценка",|ui|{
                     ui.label("От 100 вычитаются штрафы за P95 выше 55 мс, джиттер, потери контрольных пакетов и замеры без активного пути. Это ориентир, а не процент доставленных игровых пакетов.");
@@ -221,6 +245,11 @@ impl Center{
                 for pair in data.windows(2){
                     let (a,b)=(pair[0],pair[1]);
                     if b.at.duration_since(a.at).as_secs()>2 {events.push((b,"Пробел в замерах".to_owned()));}
+                    if let (Some(x),Some(y))=(a.fps,b.fps){
+                        if b.at.duration_since(a.at).as_secs()<=2&&x.abs_diff(y)>=10.max(x/4){
+                            events.push((b,format!("FPS {x} → {y} · {}",b.why())));
+                        }
+                    }
                     if a.active!=b.active{events.push((b,format!("Путь {} → {}",letter(a.active),letter(b.active))));}
                     if a.why()!=b.why(){events.push((b,b.why().to_owned()));}
                     if b.local>a.local{events.push((b,format!("Локальные потери +{}",b.local-a.local)));}
@@ -289,13 +318,14 @@ fn metrics(ui:&mut egui::Ui,z:Stats){
     ui.small(format!("Потери проб {:.2}%  /  джиттер {:.1} мс",z.loss,z.jitter));
     ui.small(format!("Смен пути {}  /  без ответа {} замеров",z.changes,z.offline));
 }
-fn chart(ui:&mut egui::Ui,data:&[Sample],focus:&mut Option<Instant>){
+fn chart(ui:&mut egui::Ui,data:&[Sample],focus:&mut Option<Instant>,metric:usize){
     if data.is_empty(){return}
     let (area,res)=ui.allocate_exact_size(egui::vec2(ui.available_width(),106.),egui::Sense::click_and_drag());
     let p=ui.painter();
     p.rect_filled(area,6.,C::from_rgb(16,25,32));
     let rect=area.shrink(8.);
-    let ceiling=data.iter().filter_map(|x|x.best().map(|l|l.ms)).max().unwrap_or(0).max(100) as f32;
+    let value=|l:Lane|match metric{1=>l.jitter as f32,2=>l.loss,_=>l.ms as f32};
+    let ceiling=data.iter().filter_map(|x|x.best().map(value)).fold(match metric{1=>10.,2=>1.,_=>100.},f32::max);
     let left=data[0].at;
     let span=data.last().unwrap().at.duration_since(left).as_secs_f32().max(1.);
     let x=|t:Instant|rect.left()+rect.width()*t.saturating_duration_since(left).as_secs_f32()/span;
@@ -304,7 +334,7 @@ fn chart(ui:&mut egui::Ui,data:&[Sample],focus:&mut Option<Instant>){
     for row in data {
         let xpos=x(row.at);
         if let Some(l)=row.best(){
-            let pt=egui::pos2(xpos,rect.bottom()-rect.height()*(l.ms as f32/ceiling));
+            let pt=egui::pos2(xpos,rect.bottom()-rect.height()*(value(l)/ceiling));
             let color=if l.loss>=3.||l.ms>=150{C::from_rgb(255,155,70)}else{C::from_rgb(87,223,199)};
             if let Some((t,last))=prev{
                 if row.at.duration_since(t).as_secs()<3{p.line_segment([last,pt],(1.6,color));}
@@ -321,7 +351,8 @@ fn chart(ui:&mut egui::Ui,data:&[Sample],focus:&mut Option<Instant>){
     let point=focus.and_then(|t|data.iter().find(|r|r.at==t)).unwrap_or_else(||data.last().unwrap());
     p.vline(x(point.at),rect.y_range(),(1.,C::WHITE));
     ui.horizontal_wrapped(|ui|{
-        ui.monospace(format!("{} UTC · {} · {}",iso(point.utc),letter(point.active),point.best().map(|l|format!("{} мс · {:.1}%",l.ms,l.loss)).unwrap_or_else(||"нет пути".into())));
+        ui.monospace(format!("{} UTC · {} · {}",iso(point.utc),letter(point.active),point.best().map(|l|format!("{} мс · ±{} мс · {:.1}%",l.ms,l.jitter,l.loss)).unwrap_or_else(||"нет пути".into())));
+        if let Some(f)=point.fps{ui.small(format!("{f} FPS"));}
         if focus.is_some()&&ui.small_button("Сейчас").clicked(){*focus=None;}
     });
     ui.small("Нажми на график для разбора. Оранжевый — скачок или потери, красный — нет активного пути.");

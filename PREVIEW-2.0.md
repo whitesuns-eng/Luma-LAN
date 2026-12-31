@@ -9,3 +9,5 @@ The score is a heuristic based on P95, jitter, control probe loss and missing ac
 
 ## Transport
 Public relay preferences are rechecked every 15 minutes. A healthy relay stays connected. Prior connection scores provide a bounded penalty, never an access decision. Fragment size follows the transport budget, reducing immediately and growing gradually. FEC reacts to successive missing probes. Existing packet formats are unchanged.
+
+The paths diagram shows only links visible on this computer. Select a node to inspect it. Switch between RTT, jitter and probe loss above the chart. When recording and RTSS data are available, the timeline and CSV include local FPS. Simultaneous changes do not establish causality.
