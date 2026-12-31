@@ -96,6 +96,7 @@ mod wire_bench {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut times=vec![];
         let mut got=vec![];
+        let mut to_backup=[0u64;5];
         let mut stable_switches=[0u64;2];
         let mut stable_start=[0u64;2];
         let mut stable_sent=0usize;
@@ -124,7 +125,13 @@ mod wire_bench {
                             let s=r.view.lock().unwrap();
                             println!("TRACE id={} switches={} drops={} filtered={} queue={} inject={}",s.my,s.switches,s.drops,s.filtered,s.congested,s.injection_drops);
                         }}
-                    if ticks==0 || start.elapsed().as_secs()<9{
+                    let wall=start.elapsed().as_millis() as usize;
+                    if !*CLEAN.get().unwrap()&&(43000..48000).contains(&(wall%60000))&&wall/60000<5 && to_backup[wall/60000]==0{
+                        if a.board.lock().unwrap().selected.get(&2)==Some(&3)&&b.board.lock().unwrap().selected.get(&1)==Some(&3){
+                            to_backup[wall/60000]=(wall%60000-43000) as u64+1;
+                        }
+                    }
+                    if ticks==0 || start.elapsed().as_secs()<9 || *CLEAN.get().unwrap(){
                         for (k,r) in [&a,&b].iter().enumerate(){
                             let x=r.view.lock().unwrap().switches;
                             if ticks==0 {stable_start[k]=x;}
@@ -202,9 +209,9 @@ mod wire_bench {
         let us=|pct:usize|delays[delays.len()*pct/100];
         for k in 0..2{gap[k]=gap[k].max((secs*1000000).saturating_sub(last[k]));}
         for (&t,&ok) in times.iter().zip(&got){
-            if t<9000000 { stable_sent+=1;stable_lost+=usize::from(!ok); }
+            if t<9000000 || *CLEAN.get().unwrap() { stable_sent+=1;stable_lost+=usize::from(!ok); }
         }
-        println!("RESULT clean_first_9s sent={stable_sent} lost={stable_lost} switches={stable_switches:?} direct_outage_first_delivery_us={fail:?} restored_us={restored:?}");
+        println!("RESULT both_selected_relay_ms={to_backup:?} clean_window sent={stable_sent} lost={stable_lost} switches={stable_switches:?} direct_outage_first_delivery_us={fail:?} restored_us={restored:?}");
         let lost=times.len()-delays.len();
         println!("RESULT seconds={secs} sent={} received={} lost={lost} p50us={} p95us={} p99us={} max_gap_us={gap:?} over500ms={pauses:?} tx_gap_us={send_gap} reserved={} up={} down={} control={}",times.len(),delays.len(),us(50),us(95),us(99),0,after.up-before.up,after.down-before.down,after.control_up+after.control_down-before.control_up-before.control_down);
         assert!(delays.len()>times.len()*8/10);
