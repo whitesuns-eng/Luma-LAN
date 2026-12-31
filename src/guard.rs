@@ -250,7 +250,7 @@ impl Board{
             self.lanes.get(&(id,3)).is_some_and(|d|d.h.ready&&!d.tx.is_closed()&&d.tx.capacity()>=96 &&
                 d.h.rtt<=150 && d.h.routing_loss()<3. && !Self::stale(d)) &&
             self.changed.get(&id).is_some_and(|t|t.elapsed()<Duration::from_secs(8)) &&
-            self.lanes.iter().filter(|(&(who,j),p)|who==id&&j!=3&&p.h.ready&&!p.tx.is_closed()&&
+            self.lanes.iter().filter(|&(&(who,j),p)|who==id&&j!=3&&p.h.ready&&!p.tx.is_closed()&&
                 p.h.rtt>0&&p.h.rtt<=100&&!Self::stale(p)&&p.h.recovered_window).count()<2 {
             return current;
         }
