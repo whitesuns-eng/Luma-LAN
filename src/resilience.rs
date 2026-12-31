@@ -197,7 +197,8 @@ impl Board {
                 if alt.tx.try_send(packet.clone()).is_ok() {
                     if delivered {copies+=1;}
                     delivered=true;
-                    if !severe {break}
+                    // A confirmed healthy backup already carries a second copy.
+                    if !severe || (alt.h.loss<1. && alt.h.jitter<10. && alt.ack.elapsed().as_millis()<45) {break}
                 }
             }
             if copies>0 {*self.guard.copies.entry(id).or_default()+=copies;}

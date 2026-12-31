@@ -1,4 +1,4 @@
-name: V2 bidirectional route confirmation
+name: Relay comparison against 2.0 Preview
 on:
   push:
     branches: ['preview/2.0.0']
@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ matrix.version == 'before' && '833208a66dd247adeadf9e62085252df37b89749' || github.sha }}
+          ref: ${{ matrix.version == 'before' && '5cabf09803f3653be63258b4eb93227899114250' || github.sha }}
           path: candidate
           persist-credentials: false
       - name: Build and measure one minute without faults
@@ -29,7 +29,7 @@ jobs:
           CLEAN_RUN: '1'
         run: |
           $source = Get-Content -Raw src/network.rs
-          $source=$source.Replace('if new!=old{','if new!=old{println!("SWITCH {:?} -> {:?} {:?}",old,new,b.lanes.iter().map(|(k,p)|(*k,p.h.rtt,p.h.idle,p.ack.elapsed().as_millis())).collect::<Vec<_>>());')
+          $source=$source.Replace('if new!=old{','if new!=old{println!("SWITCH t={} peer={} {:?} -> {:?} {:?}",wire_bench::clock(),id,old,new,b.lanes.iter().map(|(k,p)|(*k,p.h.rtt,p.h.idle,p.ack.elapsed().as_millis())).collect::<Vec<_>>());')
           $pipe = @'
           let (sender,mut simulated)=mpsc::channel(4096);
           let wire=c.clone();

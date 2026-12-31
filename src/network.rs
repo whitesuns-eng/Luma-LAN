@@ -426,6 +426,7 @@ pub struct Report {
 }
 #[derive(Default, Clone)]
 struct Health {
+    progress:Option<(u32,Instant)>,
     inbound:Option<Instant>,
     echo:Option<(Instant,u32)>,
     fragment:usize,
@@ -1153,11 +1154,21 @@ async fn pump(
         }
         msg=c.read_datagram()=>{
         let data=msg?;
-        h.inbound=Some(Instant::now());
-        if let Some(p)=r.board.lock().unwrap().lanes.get_mut(&(id,i)){if p.connection==tag{p.h.inbound=h.inbound;}}
+
         r.view.lock().unwrap().traffic.packet(false,&data);
         if data.len()<5{continue}
         let num=u32::from_be_bytes(data[1..5].try_into()?);
+        let now=Instant::now();
+        h.inbound=Some(now);
+        // Only advancing peer probes prove forward progress. A late echo
+        // or a reordered packet can be in flight after an outage.
+        if (data[0]==7&&data.len()==5||data[0]==15&&data.len()>5)
+            && h.progress.is_none_or(|(n,_)|(num.wrapping_sub(n) as i32)>0){
+            h.progress=Some((num,now));
+        }
+        if let Some(p)=r.board.lock().unwrap().lanes.get_mut(&(id,i)){
+            if p.connection==tag{p.h.inbound=h.inbound;p.h.progress=h.progress;}
+        }
         match data[0]{
         20 if r.servers.ranked.is_some() && data.len()==6 && data[1..5]==*b"LR56" && data[5]<4=>{
             r.hints.lock().unwrap().insert(id,(data[5] as usize,Instant::now()));

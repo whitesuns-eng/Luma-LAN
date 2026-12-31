@@ -212,26 +212,29 @@ impl Board{
         // quiet or slow path still uses the normal RTT-dependent limit.
         if smart && self.changed.get(&id).is_none_or(|t|t.elapsed()>=Duration::from_secs(2)) && current.is_some_and(|i|i!=3) && !self.guard.pins.contains_key(&id) {
             if let Some(d)=self.lanes.get(&(id,3)){
-                if d.h.ready && !d.h.idle && d.h.rtt>0 && d.h.rtt<=180 && d.ack.elapsed().as_millis()<45
+                if d.h.ready && !d.h.idle && d.h.rtt>0 && d.h.rtt<=180 && d.ack.elapsed().as_millis()<65
                     && !d.tx.is_closed() && d.tx.capacity()>=96 {
                     let mut paths=0;
                     let mut quiet=true;
+                    let mut stalled=true;
                     for (&(who,j),p) in &self.lanes {
                         if who!=id||j==3||!p.h.ready||p.h.idle||p.tx.is_closed(){continue}
                         if p.h.rtt==0||p.h.rtt>90 {
-                            if current==Some(j){quiet=false;}
+                            if current==Some(j){quiet=false;stalled=false;}
                             continue
                         }
                         paths+=1;
+                        stalled &= p.h.progress.is_some_and(|(_,t)|t.elapsed().as_millis()>=35)
+                            && p.ack.elapsed().as_millis()>=15 && p.h.inbound.is_some_and(|t|t.elapsed().as_millis()>=12);
                         // Late probe replies alone do not imply a silent tunnel.
                         quiet &= p.ack.elapsed().as_millis()>=40 &&
                             p.h.inbound.is_some_and(|t|t.elapsed().as_millis()>=40);
                     }
-                    if paths>=2 && quiet{return Some(3)}
+                    if paths>=2 && (quiet||stalled){return Some(3)}
                 }
             }
         }
-        if current==Some(3)&&self.changed.get(&id).is_some_and(|t|t.elapsed().as_millis()<400)
+        if current==Some(3)&&self.changed.get(&id).is_some_and(|t|t.elapsed().as_millis()<850)
             &&self.lanes.get(&(id,3)).is_some_and(|p|p.h.ready&&!p.tx.is_closed()&&!Self::stale(p)){return current}
         if let Some(i)=current{
             if self.lanes.get(&(id,i)).is_none_or(|p|!p.h.ready||Self::stale(p)){
