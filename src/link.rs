@@ -68,3 +68,34 @@ mod tests{
         }
     }
 }
+
+#[derive(Default)]
+pub(super) struct Mtu { size:usize, growth:Option<Instant> }
+impl Mtu {
+    pub(super) fn size(&mut self,limit:usize)->usize{
+        if self.size==0||limit<=self.size {self.size=limit;self.growth=None;}
+        else if self.growth.get_or_insert_with(Instant::now).elapsed()>=Duration::from_secs(2){
+            self.size=(self.size+64).min(limit);self.growth=None;
+        }
+        self.size
+    }
+}
+#[derive(Default)]
+pub(super) struct Redundancy{hold:u8}
+impl Redundancy {
+    pub(super) fn width(&mut self,on:bool,eco:bool,loss:f32,recent:usize)->u8{
+        if !on {self.hold=0;return 0}
+        if recent>=2 {self.hold=4;}
+        if self.hold>0 {self.hold-=1;return 3}
+        if eco && loss<0.5 {return 0}
+        fec::width(loss)
+    }
+}
+#[test]
+fn burst_and_mtu_recovery(){
+    let mut m=Mtu::default();assert_eq!(m.size(1380),1380);assert_eq!(m.size(900),900);assert_eq!(m.size(1340),900);
+    m.growth=Some(Instant::now()-Duration::from_secs(3));assert_eq!(m.size(1340),964);
+    let mut f=Redundancy::default();assert_eq!(f.width(true,true,0.,0),0);
+    assert_eq!(f.width(true,false,4.,2),3);assert_eq!(f.width(true,false,0.,0),3);
+    assert_eq!(f.width(false,false,5.,2),0);
+}

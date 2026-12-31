@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Guard {
     pub(super) startup:BTreeMap<u8,Instant>,
+    pub(super) memory:BTreeMap<u8,[u16;4]>,
     trend:BTreeMap<Lane,(f32,f32,u8)>,
     pub(super) pins: BTreeMap<u8,usize>,
     pub(super) spare: BTreeMap<u8,usize>,
@@ -92,6 +93,13 @@ impl Guard {
 }
 impl Board{
     // Each lane is bound to a distinct regional relay. Direct lanes can still share a path.
+    pub(super) fn cost(&self,lane:Lane,p:&Path)->u32{
+        let now=p.h.score(p.ack.elapsed().as_secs());
+        let past=self.guard.memory.get(&lane.0).and_then(|m|m.get(lane.1)).copied().unwrap_or_default();
+        let recent=self.guard.trend.get(&lane).map(|t|t.1 as u32).unwrap_or(now);
+        let penalty=if past==0{0}else{(past as u32).saturating_sub(now).min(120)/6};
+        now.saturating_add(penalty+recent.saturating_sub(now).min(120)/4)
+    }
     pub(super) fn backups(&self,id:u8,exclude:usize)->[Option<usize>;2] {
         let kind=self.lanes.get(&(id,exclude)).map(|p|p.h.kind).unwrap_or("");
         let mut candidates=[None,None];
@@ -99,7 +107,7 @@ impl Board{
             if who!=id || i==exclude || !p.h.ready || Self::stale(p) || p.tx.is_closed() || p.tx.capacity()<64 {continue}
             let verified=self.guard.warm.get(&(id,i)).is_some_and(|t|t.elapsed()<Duration::from_secs(3));
             let penalty=if matches!(kind,"P2P"|"RELAY") && kind==p.h.kind {8} else {0};
-            let rank=(p.h.score(0).saturating_add(penalty+if verified{0}else{12}),i);
+            let rank=(self.cost((id,i),p).saturating_add(penalty+if verified{0}else{12}),i);
             if candidates[0].is_none_or(|v|rank<v) {candidates[1]=candidates[0];candidates[0]=Some(rank);}
             else if candidates[1].is_none_or(|v|rank<v){candidates[1]=Some(rank);}
         }
@@ -154,6 +162,7 @@ impl Board{
                 let t=self.guard.trend.entry(lane).or_insert((quality,quality,0));
                 t.2=if quality>t.0+8. && quality>t.1+15.{t.2.saturating_add(1)}else{0};
                 t.0=quality;t.1=0.8*t.1+0.2*quality;
+                if old==Some(i)&&t.2>=2&&opts.burst{self.guard.burst(id);}
                 self.guard.note(id,format!("sample {} {} active={} rtt_ms={} loss_pct={:.2} jitter_ms={:.1} gap_ms={age} queue={} fec={} warm={}",REG[i],p.h.kind,old==Some(i),p.h.rtt,p.h.loss,p.h.jitter,256-p.tx.capacity(),p.h.block,self.guard.warm.get(&lane).is_some_and(|t|t.elapsed()<Duration::from_secs(3))));
             }
         }

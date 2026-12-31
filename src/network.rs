@@ -34,6 +34,10 @@ pub struct Peer {
 }
 #[derive(Default, Clone)]
 pub struct Status {
+    pub history:crate::pulse::History,
+    pub memory:BTreeMap<String,[u16;4]>,
+    pub regions:Option<[usize;4]>,
+    pub session:u64,
     pub recovering:BTreeMap<u8,Instant>,
     pub incident:String,
     pub relayed:u64,pub last_relay:u8,
@@ -197,7 +201,7 @@ async fn relay_order()->[usize;4]{
         });
     }
     let mut samples=[[None;3];4];
-    let _=timeout(Duration::from_millis(2800),async{
+    let _=timeout(Duration::from_millis(1150),async{
         while let Some(out)=tasks.join_next().await{if let Ok((i,t))=out{samples[i]=t;}}
     }).await;
     #[cfg(test)] println!("RELAY https_ms={samples:?}");
@@ -421,6 +425,8 @@ pub struct Report {
 }
 #[derive(Default, Clone)]
 struct Health {
+    echo:Option<(Instant,u32)>,
+    fragment:usize,
     idle:bool,
     rtt: u64,
     loss: f32,
@@ -496,7 +502,7 @@ impl Board {
             (
                 Self::stale(p),
                 if smart {
-                    p.h.score(p.ack.elapsed().as_secs()).saturating_add(if k.1==3||p.h.kind=="RELAY"{40}else{0})
+                    self.guard.cost(*k,p).saturating_add(if k.1==3||p.h.kind=="RELAY"{40}else{0})
                 } else {
                     k.1 as u32
                 },
@@ -706,9 +712,11 @@ impl Router {
             }
             let mut new = b.guarded(id, opts.smart);
             if self.hub && opts.smart && !b.selected.contains_key(&id) && !b.down.contains_key(&id) {
-                if let Some(i)=new {
+                if new.is_some() {
                     let elapsed=b.guard.startup.entry(id).or_insert_with(Instant::now).elapsed();
-                    if elapsed<Duration::from_millis(650){continue}
+                    let ready=b.lanes.iter().filter(|((who,_),p)|*who==id&&p.h.ready&&!Board::stale(p)&&p.h.rtt>0).count();
+                    if elapsed<Duration::from_millis(if ready>=2{180}else{650}){continue}
+                    let Some(i)=new else{continue};
                     let rtt=b.lanes[&(id,i)].h.rtt;
                     b.guard.anomaly(id,format!("initial_choice lane={i} rtt_ms={rtt}"),opts.record);
                     b.guard.startup.remove(&id);
@@ -818,6 +826,37 @@ impl Router {
             }
         }
         if sample {
+            let stamp=Instant::now();
+            let traffic=(s.traffic.up,s.traffic.down);
+            let mut rows=BTreeMap::new();
+            for (&(id,i),p) in &b.lanes {
+                if i>=4 || !p.h.ready{continue}
+                let row=rows.entry(id).or_insert_with(||crate::pulse::Sample::new(stamp,traffic));
+                row.lanes[i]=crate::pulse::Lane{
+                    ms:p.h.rtt.min(65535) as u16,
+                    echo:p.h.echo.filter(|(t,_)|t.elapsed().as_secs()<2).map(|(_,x)|x as u16),
+                    jitter:p.h.jitter as u16, loss:p.h.loss, live:!Board::stale(p)&&!p.tx.is_closed(),
+                    relay:i==3||p.h.kind=="RELAY",mtu:p.h.fragment as u16
+                };
+                if b.selected.get(&id)==Some(&i){row.active=Some(i);}
+            }
+            for (&id,_) in &s.recovering{rows.entry(id).or_insert_with(||crate::pulse::Sample::new(stamp,traffic));}
+            for (id,mut row) in rows{
+                let key=s.devices.get(&id).cloned().unwrap_or_default();
+                if let Some(d)=s.diag.get(&id){row.copies=d.copies;row.saved=d.saved;}
+                row.local=s.congested+s.injection_drops;
+                if !key.is_empty() && (s.memory.contains_key(&key)||s.memory.len()<254) {
+                    let memo=s.memory.entry(key.clone()).or_default();
+                    for (i,p) in row.lanes.iter().enumerate(){
+                        if p.live && p.ms>0 {
+                            let score=(p.ms as u32+2*p.jitter as u32+(p.loss*10.) as u32).min(2000);
+                            memo[i]=if memo[i]==0{score as u16}else{((memo[i] as u32*15+score+8)/16) as u16};
+                        }
+                    }
+                    b.guard.memory.insert(id,*memo);
+                }
+                s.history.push(id,&key,row);
+            }
             for (&(id, i), p) in &b.lanes {
                 s.routes.push(format!(
                     "{} .{}  {}  {}  {} мс  {:.1}%",
@@ -1044,6 +1083,9 @@ async fn pump(
     let mut h = Health::default();
     let mut eco=false;
     let mut protection=0f32;
+    let mut mtu=link::Mtu::default();
+    let mut redundancy=link::Redundancy::default();
+    let mut stamps=[None::<(u32,Instant)>;16];
     let mut remote_loss = 0f32;
     let (mut tx, mut received, mut overhead, mut recovered) = (0u64, 0u64, 0u64, 0u64);
     let mut incoming_test: Option<(u32, u32)> = None;
@@ -1079,7 +1121,7 @@ async fn pump(
         nonce=nonce.wrapping_add(1);let mut data=vec![7];data.extend(nonce.to_be_bytes());emit(c,r,data)?;} frame=rx.recv()=>{
         let Some(d)=frame else{break};seq=seq.wrapping_add(1);tx+=d.len()as u64;
         if h.idle{h.idle=false;fast.reset_immediately();}
-        let size=link::part(c.max_datagram_size(),r.hub);
+        let size=mtu.size(link::part(c.max_datagram_size(),r.hub));
         for part in packets::sized_frames(&d,seq,size){
         let(data,extra)=enc.encode(&part,h.block);
         if compact && sent_at.elapsed()>=Duration::from_millis(15) && data.len()<=1100 {
@@ -1130,6 +1172,9 @@ async fn pump(
         0 if data.len()==6=>{remote_loss=data[5]as f32;let mut b=data.to_vec();b[0]=1;emit(c,r,b)?;}
         1|14 if data.len()==6=>{if let Some((_,ok))=probes.iter_mut().find(|(j,_)|*j==num){
         if !*ok{*ok=true;last=Instant::now();h.ready=true;
+            if let Some((seq,at))=stamps[num as usize%16]{
+                if seq==num{h.echo=Some((last,at.elapsed().as_millis().min(65535) as u32));}
+            }
             if data[0]==14 && ping.wrapping_sub(num)<4 {r.board.lock().unwrap().guard.warm.insert((id,i),last);}
         }}
         }
@@ -1178,7 +1223,8 @@ async fn pump(
         let short_loss=probes.iter().take(n).rev().take(6).filter(|(_,ok)|!*ok).count();
         let recent=if short_loss>=2{8.0}else if short_loss==1{3.0}else{0.0};
         protection=(protection*0.78).max(h.loss).max(remote_loss).max(recent);
-        h.block=if opts.fec && !(eco && protection<0.5){fec::width(protection)}else{0};
+        h.block=redundancy.width(opts.fec,eco,protection,short_loss as usize);
+        h.fragment=mtu.size(link::part(c.max_datagram_size(),r.hub));
         let mut roster=None;
         {
         let mut b=r.board.lock().unwrap();
@@ -1208,11 +1254,11 @@ async fn pump(
         }
         if let Some(list)=roster{roster_tx.send_replace(Some(serde_json::to_vec(&list)?));}
         {
-        let mut s=r.view.lock().unwrap();s.mtu=link::part(c.max_datagram_size(),r.hub);let rep=s.diag.entry(id).or_default();
+        let mut s=r.view.lock().unwrap();s.mtu=h.fragment;let rep=s.diag.entry(id).or_default();
         rep.tx+=tx;rep.rx+=received;rep.overhead+=overhead;rep.saved+=dec.recovered-recovered;
         recovered=dec.recovered;tx=0;received=0;overhead=0;
         }
-        ping=ping.wrapping_add(1);probes.push_back((ping,false));if probes.len()>62{probes.pop_front();}
+        ping=ping.wrapping_add(1);stamps[ping as usize%16]=Some((ping,Instant::now()));probes.push_back((ping,false));if probes.len()>62{probes.pop_front();}
         if ping%6==0 && r.hub{r.announce(c,id,i);}
         if ping%10==0 && r.hub && r.servers.directory.is_none(){
             let rev={let s=r.view.lock().unwrap();(s.my>0&&s.my==s.coordinator).then(||s.policy.same_rules_tag())};
@@ -1315,7 +1361,8 @@ async fn mesh_loop(index: usize, ep: Endpoint, base: EndpointAddr, r: Router) {
     let mut attempts=BTreeMap::<u8,usize>::new();
     let mut jobs: BTreeMap<Lane, tokio::task::JoinHandle<()>> = Default::default();
     loop {
-        sleep(Duration::from_millis(450)).await;
+        let missing={let b=r.board.lock().unwrap();b.directory.keys().any(|id|*id>b.member&&!b.lanes.contains_key(&(*id,index)))};
+        sleep(Duration::from_millis(if missing{150}else{450})).await;
         jobs.retain(|_, h| !h.is_finished());
         if index==3{let b=r.board.lock().unwrap();attempts.retain(|id,_|!b.lanes.contains_key(&(*id,3)));}
         if !r.hub && !r.opts.lock().unwrap().mesh {
@@ -1375,7 +1422,7 @@ async fn mesh_loop(index: usize, ep: Endpoint, base: EndpointAddr, r: Router) {
                         }
                         let enabled=rc.opts.lock().unwrap().record;
                         rc.board.lock().unwrap().guard.anomaly(id,format!("mesh_retry lane={i}"),enabled);
-                        sleep(Duration::from_millis(650+150*i as u64)).await;
+                        sleep(Duration::from_millis(350+125*i as u64)).await;
                     }),
                 );
             }
@@ -1390,6 +1437,9 @@ async fn serve(routes: Vec<Route>, r: Router, k: [u8; 32], join: Arc<Join>) {
         tasks.spawn(async move{
 let online=p.online.clone();
 let mut config=r.servers.clone();
+let mut reselect=false;
+let mut review=Instant::now();
+let mut refresh=None::<tokio::task::JoinHandle<[usize;4]>>;
 loop{
 let mut children=tokio::task::JoinSet::new();
 if !r.host{
@@ -1402,6 +1452,17 @@ let mut tick=tokio::time::interval(Duration::from_secs(2));
 loop{
 tokio::select!{
 _=tick.tick()=>{
+if i==3 && config.ranked.is_some() {
+    if review.elapsed().as_secs()>=900 && refresh.is_none(){review=Instant::now();refresh=Some(tokio::spawn(relay_order()));}
+    if refresh.as_ref().is_some_and(|job|job.is_finished()){
+        if let Ok(order)=refresh.take().unwrap().await {
+            r.view.lock().unwrap().regions=Some(order);
+            let live=r.board.lock().unwrap().lanes.iter().any(|((_,j),q)|*j==3&&q.h.ready&&!Board::stale(q));
+            let changed=config.ranked.is_some_and(|prev|prev[0]!=order[0]);
+            if changed&&!live {config.ranked=Some(order);reselect=true;break;}
+        }
+    }
+}
 let now_ip=link::source_ip();
 if now_ip!=local_ip{
     local_ip=now_ip;
@@ -1435,7 +1496,8 @@ p.ep.close().await;drop(p);
 online.fetch_and(!(1<<i),Ordering::Relaxed);
 r.view.lock().unwrap().nat[i].clear();
 loop{
-if i==3 {if let Some(order)=config.ranked.as_mut(){order.rotate_left(1);}}
+if i==3 && !reselect {if let Some(order)=config.ranked.as_mut(){order.rotate_left(1);}}
+reselect=false;
 match make_route(k,r.host,online.clone(),r.view.clone(),i,&config).await{
 Ok(new)=>{p=new;break;}
 Err(_)=>sleep(Duration::from_secs(4)).await,
@@ -1502,6 +1564,7 @@ impl Network {
         r.hub=true;
         r.seed=crate::policy::device_seed(&room.identity);
         view.lock().unwrap().policy=room.policy.clone();
+        {let mut s=view.lock().unwrap();s.session=rand_epoch();s.memory=room.quality.clone();}
         if room.directory_id.is_empty(){view.lock().unwrap().cache=room.cache.clone();}
         if !room.ticket.is_empty(){view.lock().unwrap().command=Some(crate::policy::Request{rev:0,op:crate::policy::Op::Redeem(room.ticket.clone())});}
         r.servers=servers;
@@ -1540,6 +1603,7 @@ async fn run(
 ) -> Res<()> {
     let logger=r.clone();let log=|msg:&str|{let enabled=logger.opts.lock().unwrap().record;logger.board.lock().unwrap().guard.anomaly(0,msg.into(),enabled);};
     log("startup_begin");
+    let discovery=(r.hub&&r.servers.urls.is_empty()).then(||tokio::spawn(relay_order()));
     let k = derive(&room.name, &room.password);
     {
         let mut s = r.view.lock().unwrap();
@@ -1549,8 +1613,11 @@ async fn run(
     let k=if r.hub {*blake3::keyed_hash(&k,b"luma-hub-v2").as_bytes()}else{k};
     let join = Arc::new(identity(&room, &k));
     r.servers.device=Some(join.session);
-    if r.hub && r.servers.urls.is_empty(){
-        let order=relay_order().await;
+    if let Some(mut pending)=discovery{
+        let order=match timeout(Duration::from_millis(1250),&mut pending).await{
+            Ok(Ok(order))=>order,_=>{pending.abort();[3,0,1,2]}
+        };
+        r.view.lock().unwrap().regions=Some(order);
         r.servers.ranked=Some(order);
         log(&format!("relay_preference region={}",REGIONS[order[0]]));
     }

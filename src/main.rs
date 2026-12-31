@@ -10,6 +10,7 @@ mod manage;
 mod device;
 mod hud;
 mod ink;
+mod pulse;
 mod fps;
 mod tray;
 use std::collections::BTreeMap;
@@ -24,6 +25,7 @@ const GREEN: C = RED;
 const DIM: C = C::from_rgb(92, 92, 89);
 #[derive(Default, Serialize, Deserialize, Clone)]
 struct Room {
+    #[serde(default)] quality:BTreeMap<String,[u16;4]>,
     #[serde(default)] cache:network::PeerCache,
     #[serde(default)] ticket:String,
     #[serde(default)] seen:BTreeMap<String,(String,u64)>,
@@ -123,6 +125,7 @@ impl Settings {
     }
 }
 struct App {
+    history_save:Option<std::time::Instant>,
     frames:fps::Monitor,
     updates: updater::Updater,
     prefs: Settings,
@@ -171,6 +174,7 @@ impl App {
         let active:Vec<_>=prefs.rooms.iter().enumerate().filter(|(_,r)|r.enabled).map(|(i,_)|i).collect();
         let target = prefs.startup();
         let mut a = Self {
+            history_save:None,
             frames:Default::default(),
             updates:Default::default(),
             prefs,
@@ -809,8 +813,13 @@ impl eframe::App for App {
             .iter()
             .map(|(&i, n)| (i, n.view.lock().unwrap().clone()))
             .collect();
+        let remember=self.history_save.is_none_or(|t|t.elapsed().as_secs()>=60);
+        if remember{self.history_save=Some(std::time::Instant::now());}
         for (&i, s) in &states {
             let room = &mut self.prefs.rooms[i];
+            if remember && self.prefs.advanced.record && !s.memory.is_empty() && room.quality!=s.memory{
+                room.quality=s.memory.clone();dirty=true;
+            }
             if s.blocked.is_empty() && s.coordinator!=0 && s.cache!=room.cache {room.cache=s.cache.clone();dirty=true;}
             if !s.policy.owner.is_empty() && s.policy!=room.policy {
                 room.policy=s.policy.clone();dirty=true;

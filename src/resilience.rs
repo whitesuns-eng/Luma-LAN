@@ -147,8 +147,8 @@ impl Board {
                 if let Some(((_,j),_))=self.lanes.iter().filter(|((who,j),alt)|
                     *who==id&&*j!=i&&alt.h.ready&&!Self::stale(alt)&&!alt.tx.is_closed()
                     &&alt.tx.capacity()>=128&&alt.h.loss<2.&&alt.h.jitter<12.
-                    &&p.h.rtt.abs_diff(alt.h.rtt)<=10)
-                    .min_by_key(|(_,alt)|alt.h.score(0)){i=*j;}
+                    &&p.h.rtt.abs_diff(alt.h.rtt)<=10 && alt.tx.capacity()+24>=p.tx.capacity())
+                    .min_by_key(|(key,alt)|self.cost(**key,alt)+((256-alt.tx.capacity()) as u32/4)){i=*j;}
             }
         }
         let Some(path)=self.lanes.get(&(id,i)) else {return false;};
@@ -164,10 +164,10 @@ impl Board {
         let impaired=path.h.loss>=2. || path.h.jitter>=14. || faster;
         // A shared direct-path stall can leave two apparently fresh but
         // unreachable backups ahead of the independent relay in the ranking.
-        let shared=small && i!=3 && age>=48 && !path.h.idle &&
+        let shared=small && i!=3 && age>=36 && !path.h.idle &&
             !self.lanes.iter().any(|(&(who,j),p)|who==id&&j!=3&&p.h.ready&&!p.tx.is_closed()
-                &&p.ack.elapsed().as_millis()<45);
-        let risk = age >= deadline || impaired;
+                &&p.ack.elapsed().as_millis()<32);
+        let risk = age >= deadline || impaired || shared;
         let window = self.protect.entry(id).or_insert(None);
         if risk && window.is_none_or(|t| t.elapsed().as_secs() >= 6) {
             *window = Some(Instant::now());
