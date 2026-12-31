@@ -1,41 +1,29 @@
 use std::{fs, path::PathBuf, process::Command};
-fn render(n: usize) -> Vec<u8> {
-    let mut out = Vec::new();
+fn render(n: usize, pixels: &[u8], side: usize, channels: usize) -> Vec<u8> {
+    let mut out=Vec::with_capacity(n*n*4);
     for y in 0..n {
         for x in 0..n {
-            let mut rgba = [0usize; 4];
-            for j in 0..8 {
-                for i in 0..8 {
-                    let u = (x as f32 + (i as f32 + 0.5) / 8.) * 32. / n as f32;
-                    let v = (y as f32 + (j as f32 + 0.5) / 8.) * 32. / n as f32;
-                    if (u - 16.).abs() > 15.7 || (v - 16.).abs() > 15.7 {
-                        continue;
-                    }
-                    let paper = (u >= 5. && u < 10. && v >= 5. && v < 26.)
-                        || (u >= 5. && u < 26. && v >= 21. && v < 26.);
-                    let z = u + 0.42 * (v - 5.);
-                    let stripes =
-                        v >= 5. && v < 18. && ((z >= 18. && z < 21.5) || (z >= 24. && z < 27.5));
-                    let c = if paper || stripes {
-                        [246, 243, 231]
-                    } else {
-                        [192, 42, 29]
-                    };
-                    for q in 0..3 {
-                        rgba[q] += c[q]
-                    }
-                    rgba[3] += 1;
+            let (mut value,mut count)=(0u64,0u64);
+            for row in y*side/n..(y+1)*side/n {
+                for col in x*side/n..(x+1)*side/n {
+                    value+=pixels[(row*side+col)*channels] as u64;
+                    count+=1;
                 }
             }
-            for q in 0..3 {
-                out.push((rgba[q] / rgba[3].max(1)) as u8)
-            }
-            out.push(((rgba[3] * 255 + 32) / 64) as u8);
+            let grey=(value/count) as u8;
+            out.extend([grey,grey,grey,255]);
         }
     }
     out
 }
 fn main() {
+    println!("cargo:rerun-if-changed=docs/Pepsa.png");
+    let mut reader=png::Decoder::new(std::io::Cursor::new(include_bytes!("docs/Pepsa.png").as_slice())).read_info().unwrap();
+    let mut pixels=vec![0;reader.output_buffer_size().unwrap()];
+    let info=reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(info.width,info.height);
+    assert_eq!(info.bit_depth,png::BitDepth::Eight);
+    let render=|n|render(n,&pixels,info.width as usize,info.color_type.samples());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_ELEVATED");
     let d = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
@@ -72,8 +60,8 @@ fn main() {
         payload.extend(bmp);
     }
     ico.extend(payload);
-    fs::write(d.join("luma.ico"), ico).unwrap();
-    fs::write(d.join("luma.rc"), "101 ICON \"luma.ico\"\r\n").unwrap();
+    fs::write(d.join("pepsa.ico"), ico).unwrap();
+    fs::write(d.join("pepsa.rc"), "101 ICON \"pepsa.ico\"\r\n").unwrap();
     let mut paths: Vec<_> = fs::read_dir(
         PathBuf::from(std::env::var_os("ProgramFiles(x86)").unwrap()).join("Windows Kits/10/bin"),
     )
@@ -86,12 +74,12 @@ fn main() {
     assert!(
         Command::new(paths.last().expect("Windows SDK rc.exe"))
             .current_dir(&d)
-            .args(["/nologo", "/fo", "luma.res", "luma.rc"])
+            .args(["/nologo", "/fo", "pepsa.res", "pepsa.rc"])
             .status()
             .unwrap()
             .success()
     );
-    println!("cargo:rustc-link-arg-bins={}", d.join("luma.res").display());
+    println!("cargo:rustc-link-arg-bins={}", d.join("pepsa.res").display());
     if std::env::var_os("CARGO_FEATURE_ELEVATED").is_some() {
         println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
         println!(

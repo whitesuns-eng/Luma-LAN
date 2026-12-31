@@ -2,12 +2,13 @@ name: Windows preview
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'preview/2.0.0']
-    paths: ['src/**','build.rs','Cargo.toml','Cargo.lock','.github/workflows/preview.yml']
+    branches: ['preview/2.0.0', main]
+    paths: ['src/**','docs/Pepsa.png','build.rs','Cargo.toml','Cargo.lock','.github/workflows/preview.yml']
 permissions:
   contents: read
 jobs:
   windows:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[release-site]')
     env:
       LUMA_SIGNING_PUBLIC_KEY: ${{ vars.LUMA_SIGNING_PUBLIC_KEY }}
     runs-on: windows-latest

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish a verified, static Luma update mirror. No GitHub token required."""
+"""Publish a verified, static Pepsa update mirror. No GitHub token required."""
 import hashlib
 import json
 import os
@@ -22,13 +22,18 @@ def read(url, limit):
     return data
 
 def sync(out):
-    manifest = json.loads(read(PAGES, 65536))
+    try:
+        manifest = json.loads(read(PAGES, 65536))
+    except (OSError, ValueError):
+        manifest = json.loads(read(PAGES.replace('/Luma-LAN/', '/Pepsa/'), 65536))
     tag = manifest['tag_name']
     if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag) or manifest['draft'] or manifest['prerelease']:
         raise ValueError('Not a stable release')
     name = f'LumaLAN-{tag[1:]}-windows-x64.exe'
     asset, = manifest['assets']
     url = ROOT + tag + '/' + name
+    if asset['browser_download_url'] == url.replace('/Luma-LAN/', '/Pepsa/'):
+        url = asset['browser_download_url']
     if asset['name'] != name or asset['browser_download_url'] != url or asset['state'] != 'uploaded':
         raise ValueError('Invalid asset reference')
     out.mkdir(parents=True, exist_ok=True)
