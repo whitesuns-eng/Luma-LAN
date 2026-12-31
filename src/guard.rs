@@ -212,11 +212,13 @@ impl Board{
         // quiet or slow path still uses the normal RTT-dependent limit.
         if smart && self.changed.get(&id).is_none_or(|t|t.elapsed()>=Duration::from_millis(300)) && current.is_some_and(|i|i!=3) && !self.guard.pins.contains_key(&id) {
             if let Some(d)=self.lanes.get(&(id,3)){
-                if d.h.ready && !d.h.idle && d.h.rtt>0 && d.h.rtt<=180 && d.ack.elapsed().as_millis()<65
+                if d.h.ready && !d.h.idle && d.h.rtt>0 && d.h.rtt<=180 && d.ack.elapsed().as_millis()<85
                     && !d.tx.is_closed() && d.tx.capacity()>=96 {
                     let mut paths=0;
                     let mut quiet=true;
                     let mut gap=false;
+                    let mut youngest=u128::MAX;
+                    let mut oldest=0u128;
                     let mut stalled=self.activity.get(&id).is_some_and(|t|t.elapsed()<Duration::from_secs(1));
                     for (&(who,j),p) in &self.lanes {
                         if who!=id||j==3||!p.h.ready||p.h.idle||p.tx.is_closed(){continue}
@@ -229,15 +231,28 @@ impl Board{
                             continue
                         }
                         paths+=1;
-                        gap |= p.ack.elapsed().as_millis()>=30;
-                        stalled &= p.h.progress.is_some_and(|(_,t)|t.elapsed().as_millis()>=35);
+                        let age=p.ack.elapsed().as_millis();
+                        youngest=youngest.min(age);
+                        oldest=oldest.max(age);
+                        gap |= age>=30;
+                        stalled &= p.h.progress.is_some_and(|(_,t)|t.elapsed().as_millis()>=34)
+                            && (age>=22 || p.h.progress.is_some_and(|(_,t)|t.elapsed().as_millis()>=46));
                         // Late probe replies alone do not imply a silent tunnel.
                         quiet &= p.ack.elapsed().as_millis()>=40 &&
                             p.h.inbound.is_some_and(|t|t.elapsed().as_millis()>=40);
                     }
-                    if paths>=2 && (quiet||(stalled&&gap)){return Some(3)}
+                    if paths>=2 && oldest.saturating_sub(youngest)<=56 && (quiet||(stalled&&gap)){return Some(3)}
                 }
             }
+        }
+        // Avoid hopping between a single recovering path and a working relay.
+        if smart && current==Some(3) && !self.guard.pins.contains_key(&id) &&
+            self.lanes.get(&(id,3)).is_some_and(|d|d.h.ready&&!d.tx.is_closed()&&d.tx.capacity()>=96 &&
+                d.h.rtt<=150 && d.h.routing_loss()<3. && !Self::stale(d)) &&
+            self.changed.get(&id).is_some_and(|t|t.elapsed()<Duration::from_secs(8)) &&
+            self.lanes.iter().filter(|(&(who,j),p)|who==id&&j!=3&&p.h.ready&&!p.tx.is_closed()&&
+                p.h.rtt>0&&p.h.rtt<=100&&!Self::stale(p)&&p.h.recovered_window).count()<2 {
+            return current;
         }
         if current==Some(3)&&self.changed.get(&id).is_some_and(|t|t.elapsed().as_millis()<850)
             &&self.lanes.get(&(id,3)).is_some_and(|p|p.h.ready&&!p.tx.is_closed()&&!Self::stale(p)){return current}
