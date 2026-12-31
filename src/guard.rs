@@ -218,8 +218,12 @@ impl Board{
                     let mut quiet=true;
                     for (&(who,j),p) in &self.lanes {
                         if who!=id||j==3||!p.h.ready||p.h.idle||p.tx.is_closed(){continue}
+                        if p.h.rtt==0||p.h.rtt>90 {
+                            if current==Some(j){quiet=false;}
+                            continue
+                        }
                         paths+=1;
-                        quiet &= p.ack.elapsed().as_millis()>=50;
+                        quiet &= p.ack.elapsed().as_millis()>=38;
                     }
                     if paths>=2 && quiet{return Some(3)}
                 }

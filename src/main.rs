@@ -802,6 +802,7 @@ impl eframe::App for App {
                 if let Some(n)=self.nets.values().next(){n.fps_event(a,b);}
             }
         }else{self.frames=Default::default();}
+        for n in self.nets.values(){n.view.lock().unwrap().fps=self.frames.current.map(|v|v as u32);}
         self.updates.mirror.clone_from(&self.prefs.mirror);
         self.updates.tick(self.prefs.updates_disabled);
         let idle=ctx.input(|i|!i.focused)&&self.hud.is_none();

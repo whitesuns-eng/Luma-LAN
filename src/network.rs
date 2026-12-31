@@ -34,6 +34,7 @@ pub struct Peer {
 }
 #[derive(Default, Clone)]
 pub struct Status {
+    pub fps:Option<u32>,
     pub history:crate::pulse::History,
     pub memory:BTreeMap<String,[u16;4]>,
     pub regions:Option<[usize;4]>,
@@ -702,6 +703,7 @@ impl Router {
             s.routes.clear();
         }
         for id in ids {
+            if opts.record {if let Some(m)=s.devices.get(&id).and_then(|k|s.memory.get(k)){b.guard.memory.insert(id,*m);}else{b.guard.memory.remove(&id);}}
             b.watch(id,&opts,sample,&mut s);
             if !b.silent(id) {s.recovering.remove(&id);}
             else if s.peers.contains_key(&id) {
@@ -844,6 +846,7 @@ impl Router {
             for (id,mut row) in rows{
                 let key=s.devices.get(&id).cloned().unwrap_or_default();
                 if let Some(d)=s.diag.get(&id){row.copies=d.copies;row.saved=d.saved;}
+                if opts.record{row.fps=s.fps;}
                 row.local=s.congested+s.injection_drops;
                 if !key.is_empty() && (s.memory.contains_key(&key)||s.memory.len()<254) {
                     let memo=s.memory.entry(key.clone()).or_default();
@@ -1056,6 +1059,8 @@ async fn pump(
     let mut flags=0u8;
     let mut advertised:Option<(usize,Instant)>=None;
     let mut baseline=0f64;
+    let mut waking:Option<Instant>=None;
+    let mut idle_before=false;
     let mut previous_beat=Instant::now();
     let mut fast = tokio::time::interval(Duration::from_millis(20));
     fast.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1105,7 +1110,10 @@ async fn pump(
             let hot=uncertain||board.selected.get(&id)==Some(&i)||board.warming(id,i);
             let idle=!uncertain && board.activity.get(&id).unwrap_or(&started).elapsed()>=Duration::from_secs(3)
                 && h.ready && h.loss<2. && h.jitter<12. && last.elapsed()<Duration::from_millis(740);
-            if let Some(p)=board.lanes.get_mut(&(id,i)){if p.connection==tag {p.h.idle=idle;}}
+            if idle_before && !idle{waking=Some(Instant::now());}
+            idle_before=idle;
+            if waking.is_some_and(|t|last>=t||t.elapsed().as_millis()>=(h.rtt*2+100).clamp(200,650) as u128){waking=None;}
+            if let Some(p)=board.lanes.get_mut(&(id,i)){if p.connection==tag {p.h.idle=idle||waking.is_some();}}
             (hot,idle)
         };
         h.idle=idle;
@@ -1240,7 +1248,7 @@ async fn pump(
         if (r.hub||(!r.host&&id!=1))&&((!r.hub&&!opts.mesh)||b.directory.get(&id).and_then(|a|a.1.get(&i))!=Some(&c.remote_id())){break}
         let Some(p)=b.lanes.get_mut(&(id,i))else{break};
         if p.connection!=tag{break}
-        if last>p.ack{p.ack=last;}p.h=h.clone();
+        if last>p.ack{p.ack=last;}p.h=h.clone();p.h.idle|=waking.is_some();
         if b.selected.get(&id)==Some(&i)&&b.probe.is_some_and(|(who,t)|who==id&&t.elapsed().as_secs()<5)&&checking.is_none(){
         b.probe=None;let token=rand_epoch()as u32;b.test_token=Some((id,token));test_tick.reset();checking=Some((token,Instant::now()));
         }

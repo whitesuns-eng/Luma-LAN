@@ -10,12 +10,12 @@ pub struct Lane {
 }
 #[derive(Clone,Copy)]
 pub struct Sample {
-    pub at:Instant, pub utc:u64, pub lanes:[Lane;4], pub active:Option<usize>,
+    pub fps:Option<u32>, pub at:Instant, pub utc:u64, pub lanes:[Lane;4], pub active:Option<usize>,
     pub bytes:(u64,u64), pub saved:u64, pub copies:u64, pub local:u64,
 }
 impl Sample {
     pub fn new(at:Instant,bytes:(u64,u64))->Self{
-        Self{at,utc:policy::now(),lanes:[Lane::default();4],active:None,bytes,saved:0,copies:0,local:0}
+        Self{fps:None,at,utc:policy::now(),lanes:[Lane::default();4],active:None,bytes,saved:0,copies:0,local:0}
     }
     fn best(&self)->Option<Lane>{self.active.and_then(|i|self.lanes.get(i)).copied().filter(|l|l.live)}
     fn why(&self)->&'static str{
@@ -99,13 +99,13 @@ fn insight(z:Stats)->&'static str{
 fn iso(t:u64)->String{format!("{:02}:{:02}:{:02}",t/3600%24,t/60%60,t%60)}
 fn csv(data:&[Sample])->String{
     use std::fmt::Write;
-    let mut out=String::from("unix_s,lane,rtt_ms,probe_loss_pct,jitter_ms,room_tx_bytes,room_rx_bytes,local_drops,fec_recovered,copies\n");
+    let mut out=String::from("unix_s,lane,rtt_ms,probe_loss_pct,jitter_ms,room_tx_bytes,room_rx_bytes,local_drops,fec_recovered,copies,fps\n");
     for r in data{
         let _=write!(out,"{},",r.utc);
         if let Some(l)=r.best(){
             let _=write!(out,"{},{},{:.2},{},",letter(r.active),l.ms,l.loss,l.jitter);
         }else{out.push_str("offline,,,,");}
-        let _=writeln!(out,"{},{},{},{},{}",r.bytes.0,r.bytes.1,r.local,r.saved,r.copies);
+        let _=writeln!(out,"{},{},{},{},{},{}",r.bytes.0,r.bytes.1,r.local,r.saved,r.copies,r.fps.map(|v|v.to_string()).unwrap_or_default());
     }
     out
 }
@@ -338,7 +338,7 @@ mod tests{
         assert_eq!(stats(&v).p95,40);
         v.push(Sample::new(Instant::now(),(17,18)));
         let z=stats(&v);assert_eq!((z.median,z.peak,z.offline,z.sent),(40,200,1,5));assert!(z.score<100);
-        assert!(csv(&v).lines().all(|l|l.split(',').count()==10));
+        assert!(csv(&v).lines().all(|l|l.split(',').count()==11));
     }
     #[test]fn history_is_bounded_and_isolates_reassigned_slots(){
         let mut h=History::default();

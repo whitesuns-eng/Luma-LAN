@@ -1,4 +1,4 @@
-name: V2 route recovery and stable delivery
+name: V2 adaptive wake and failover
 on:
   push:
     branches: ['preview/2.0.0']
@@ -29,6 +29,7 @@ jobs:
           CLEAN_RUN: '1'
         run: |
           $source = Get-Content -Raw src/network.rs
+          $source=$source.Replace('if new!=old{','if new!=old{println!("SWITCH {:?} -> {:?} {:?}",old,new,b.lanes.iter().map(|(k,p)|(*k,p.h.rtt,p.h.idle,p.ack.elapsed().as_millis())).collect::<Vec<_>>());')
           $pipe = @'
           let (sender,mut simulated)=mpsc::channel(4096);
           let wire=c.clone();

@@ -542,8 +542,8 @@ mod tests{
     }
     #[test]
     fn reject_untrusted_assets(){
-        let mut r=release();r.assets[0].digest=None;assert!(select(r,VERSION).is_err());
-        let mut r=release();r.assets[0].browser_download_url.push_str("?override");assert!(select(r,VERSION).is_err());
+        let mut r=release();r.assets[0].digest=None;assert!(select(r,"1.9.9").is_err());
+        let mut r=release();r.assets[0].browser_download_url.push_str("?override");assert!(select(r,"1.9.9").is_err());
         assert!(!trusted(&reqwest::Url::parse("https://github.com.invalid/").unwrap()));
         assert!(!trusted(&reqwest::Url::parse("http://github.com").unwrap()));
         assert!(validate(b"not an executable",&hash(b"not an executable")).is_err());
