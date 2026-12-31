@@ -31,7 +31,7 @@ fn select(r:Release,current:&str)->ResultT<Option<(String,Asset)>>{
     if version(v).ok_or("Некорректный номер релиза")? <= version(current).ok_or("Ошибка версии")? {return Ok(None)}
     let name=format!("LumaLAN-{v}-windows-x64.exe");
     let a=r.assets.into_iter().find(|a|a.name==name).ok_or("В релизе отсутствует файл обновления")?;
-    if a.browser_download_url!=format!("{ROOT}/v{v}/{name}") || a.state!="uploaded" || !(1024..=MAX).contains(&a.size) {
+    if ![ROOT,"https://github.com/whitesuns-eng/Pepsa/releases/download"].iter().any(|base|a.browser_download_url==format!("{base}/v{v}/{name}")) || a.state!="uploaded" || !(1024..=MAX).contains(&a.size) {
         return Err("Недопустимый файл релиза");
     }
     if !a.digest.as_deref().and_then(|d|d.strip_prefix("sha256:")).is_some_and(|s|s.len()==64&&s.bytes().all(|c|c.is_ascii_hexdigit())){
@@ -98,7 +98,7 @@ async fn fetch(client:&reqwest::Client,url:&str,limit:usize,stage:&str,progress:
     Ok(bytes)
 }
 fn client()->ResultT<reqwest::Client>{
-    reqwest::Client::builder().https_only(true).user_agent(concat!("LumaLAN/",env!("CARGO_PKG_VERSION")))
+    reqwest::Client::builder().https_only(true).user_agent(concat!("Pepsa/",env!("CARGO_PKG_VERSION")))
       .connect_timeout(Duration::from_secs(12)).timeout(Duration::from_secs(150))
       .redirect(reqwest::redirect::Policy::custom(|p|{
         if p.previous().len()<4 && trusted(p.url()){p.follow()}else{p.stop()}
@@ -213,7 +213,7 @@ async fn check(current:&str,progress:Progress)->Result<Option<Package>,Failure>{
 }
 async fn check_using(current:&str,progress:Progress,api:&str)->Result<Option<Package>,Failure>{
     let client=client()?;
-    let Some((version,a))=lookup(&client,PAGES,api,current).await? else{return Ok(None)};
+    let Some((version,a))=(match lookup(&client,PAGES,api,current).await{Ok(v)=>Ok(v),Err(_)=>lookup(&client,"https://whitesuns-eng.github.io/Pepsa/version.json",api,current).await})? else{return Ok(None)};
     let url=a.browser_download_url.clone();
     package(&client,version,a,&url,&progress).await.map(Some)
 }
@@ -311,8 +311,8 @@ pub fn startup()->bool{
     let Ok(exe)=std::env::current_exe() else{return false};
     if boot(&exe,option_env!("LUMA_SIGNING_PUBLIC_KEY").unwrap_or(""),VERSION)!=Some(true){return false}
     unsafe{windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(std::ptr::null_mut(),
-        windows_sys::core::w!("После двух неудачных запусков восстановлена подписанная версия. Запусти Luma LAN снова."),
-        windows_sys::core::w!("Luma LAN"),0);}
+        windows_sys::core::w!("После двух неудачных запусков восстановлена подписанная версия. Запусти Pepsa снова."),
+        windows_sys::core::w!("Pepsa"),0);}
     true
 }
 #[test]
@@ -400,7 +400,7 @@ impl Updater{
             *disabled=!enabled;
             self.ready=None;self.rx=None;self.note.clear();self.next=None;
         }
-        ui.small("При запуске и каждые 6 часов. Крестик оставляет Luma в трее. Для установки выбери «Выход» и запусти Luma снова.");
+        ui.small("При запуске и каждые 6 часов. Крестик оставляет Pepsa в трее. Для установки выбери «Выход» и запусти Pepsa снова.");
         if self.ready.is_some(){
             if ui.button("Отложить до следующего запуска").clicked(){
                 self.ready=None;self.note="Установка отложена".into();
@@ -436,7 +436,7 @@ impl Updater{
             use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW,MB_ICONWARNING,MB_OK};
             let msg:Vec<u16>=format!("Обновление не установлено. {e}\0").encode_utf16().collect();
             // SAFETY: the UTF-16 text and caption are terminated and valid for this call.
-            unsafe{MessageBoxW(std::ptr::null_mut(),msg.as_ptr(),windows_sys::core::w!("Luma LAN"),MB_OK|MB_ICONWARNING);}
+            unsafe{MessageBoxW(std::ptr::null_mut(),msg.as_ptr(),windows_sys::core::w!("Pepsa"),MB_OK|MB_ICONWARNING);}
         }
     }
 }
@@ -527,7 +527,7 @@ mod tests{
     #[ignore]
     fn verify_release_fixture(){
         let key=std::env::var("TEST_SIGNING_PUBLIC").unwrap();
-        let data=fs::read("scan/LumaLAN.exe").unwrap();
+        let data=fs::read("scan/Pepsa.exe").unwrap();
         let signature=fs::read("smoke.sig").unwrap();
         verify_update(&key,VERSION,&data,&signature).unwrap();
         assert!(verify_update(&key,"99.0.0",&data,&signature).is_err());

@@ -1,6 +1,6 @@
 [package]
-name="LumaLAN"
-version="2.0.0"
+name="Pepsa"
+version="2.0.1"
 edition="2024"
 [dependencies]
 base64="=0.22.1"

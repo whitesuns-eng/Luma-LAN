@@ -340,7 +340,7 @@ impl App {
                     if ui.button("Заполнить по ссылке").clicked(){
                         match manage::import(&self.manage.invite,&mut self.room){
                             Ok(())=>{self.msg="Проверь сеть и адрес VPS перед входом.".into();self.manage.invite.clear();}
-                            Err(())=>self.msg="Неверная ссылка Luma LAN".into(),
+                            Err(())=>self.msg="Неверная ссылка Pepsa".into(),
                         }
                     }
                 });
@@ -989,7 +989,7 @@ impl eframe::App for App {
                         ui.separator();
                         dirty |= self.updates.ui(ui, &mut self.prefs.updates_disabled);
                         ui.separator();
-                        ui.colored_label(DIM, format!("LUMA LAN    /    {}",updater::VERSION));
+                        ui.colored_label(DIM, format!("Pepsa    /    {}",updater::VERSION));
                     });
                 } else if self.editing {
                     egui::ScrollArea::vertical().show(ui, |ui| self.form(ui));
@@ -1050,7 +1050,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Luma LAN",
+        "Pepsa",
         opts,
         Box::new(|cc| {
             let mut style = egui::Style::default();

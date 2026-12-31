@@ -11,11 +11,11 @@ pub(super) struct Panel{
 pub(super) fn fingerprint(room:&Room)->String{policy::hex(&policy::public(&policy::device_seed(&room.identity)))}
 fn link(r:&Room)->String{
     let data=serde_json::to_vec(&(&r.name,&r.relays,&r.directory_id)).unwrap();
-    format!("lumalan://join/{}",B64.encode(data))
+    format!("pepsa://join/{}",B64.encode(data))
 }
 pub(super) fn import(input:&str,room:&mut Room)->Result<(),()>{
     if input.len()>2048{return Err(())}
-    let raw=input.trim().strip_prefix("lumalan://join/").ok_or(())?;
+    let raw=input.trim().strip_prefix("pepsa://join/").or_else(||input.trim().strip_prefix("lumalan://join/")).ok_or(())?;
     let (encoded,code)=raw.split_once('#').unwrap_or((raw,""));
     if !code.is_empty() && (code.len()!=64||!code.bytes().all(|x|x.is_ascii_hexdigit())){return Err(())}
     let data=B64.decode(encoded).map_err(|_|())?;

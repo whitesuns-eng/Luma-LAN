@@ -32,7 +32,7 @@ fn notify(h: HWND, op: u32) -> bool {
         data.uCallbackMessage = EVENT;
         data.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
         data.hIcon = icon(GetSystemMetrics(SM_CXSMICON));
-        for (a, b) in data.szTip.iter_mut().zip("Luma LAN".encode_utf16()) {
+        for (a, b) in data.szTip.iter_mut().zip("Pepsa".encode_utf16()) {
             *a = b
         }
         Shell_NotifyIconW(op, &data) != 0
@@ -53,7 +53,8 @@ fn restore(h: HWND) {
 }
 pub fn existing() -> bool {
     unsafe {
-        let h = FindWindowW(null(), w!("Luma LAN"));
+        let mut h = FindWindowW(null(), w!("Pepsa"));
+        if h.is_null(){h=FindWindowW(null(),w!("Luma LAN"));}
         if h.is_null() || GetPropW(h, TAG).is_null() {
             return false;
         }
@@ -68,7 +69,7 @@ fn popup(h: HWND) {
             restore(h);
             return;
         }
-        AppendMenuW(menu, MF_STRING, 1, w!("Открыть Luma LAN"));
+        AppendMenuW(menu, MF_STRING, 1, w!("Открыть Pepsa"));
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(menu, MF_STRING, 2, w!("Выход"));
         let mut pt = POINT::default();
@@ -180,7 +181,7 @@ fn tray_lifecycle() {
         let h = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             w!("STATIC"),
-            w!("Luma LAN"),
+            w!("Pepsa"),
             WS_POPUP,
             12,
             12,
@@ -217,12 +218,12 @@ fn tray_lifecycle() {
 pub fn message(text:&str){
     // Use the app's registered tray icon and fixed-size, NUL-terminated buffers.
     unsafe{
-        let h=FindWindowW(null(),w!("Luma LAN"));
+        let h=FindWindowW(null(),w!("Pepsa"));
         if h.is_null() || GetPropW(h,TAG).is_null(){return}
         let mut d:NOTIFYICONDATAW=std::mem::zeroed();
         d.cbSize=std::mem::size_of_val(&d) as u32;d.hWnd=h;d.uID=ID as u32;
         d.uFlags=NIF_INFO;d.dwInfoFlags=NIIF_INFO;
-        for (a,b) in d.szInfoTitle.iter_mut().zip("Luma LAN".encode_utf16()){*a=b;}
+        for (a,b) in d.szInfoTitle.iter_mut().zip("Pepsa".encode_utf16()){*a=b;}
         for (a,b) in d.szInfo.iter_mut().zip(text.encode_utf16().take(254)){*a=b;}
         Shell_NotifyIconW(NIM_MODIFY,&d);
     }

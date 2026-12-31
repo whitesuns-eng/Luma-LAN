@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, 'preview/2.0.0']
-    paths: ['src/**','Cargo.toml','Cargo.lock','.github/workflows/preview.yml']
+    paths: ['src/**','build.rs','Cargo.toml','Cargo.lock','.github/workflows/preview.yml']
 permissions:
   contents: read
 jobs:
@@ -31,7 +31,7 @@ jobs:
           cargo build --frozen --release --features elevated
           if ($LASTEXITCODE) { exit 1 }
           New-Item -ItemType Directory scan
-          Copy-Item target/release/LumaLAN.exe scan
+          Copy-Item target/release/Pepsa.exe scan
           Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile driver.zip
           Expand-Archive driver.zip driver
           $dll = 'driver/wintun/bin/amd64/wintun.dll'
@@ -48,7 +48,7 @@ jobs:
           Get-MpComputerStatus | Format-List AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
           $scanner = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
           $failed=$false
-          foreach ($item in @("LumaLAN.exe","wintun.dll")) {
+          foreach ($item in @("Pepsa.exe","wintun.dll")) {
             $file = (Resolve-Path "scan/$item").Path
             Write-Output "Scanning $file"
             & $scanner -Scan -ScanType 3 -File $file -DisableRemediation
@@ -57,7 +57,7 @@ jobs:
           }
           if ($failed) { throw 'Scan failure or detection' }
       - name: Offline tests
-        if: always() && hashFiles('scan/LumaLAN.exe') != ''
+        if: always() && hashFiles('scan/Pepsa.exe') != ''
         run: cargo test --frozen --release
       - name: Exercise upgrade of a running disposable Windows image
         run: |
@@ -74,8 +74,8 @@ jobs:
           umask 077
           openssl genpkey -algorithm ED25519 -out "$RUNNER_TEMP/smoke.pem"
           export TEST_SIGNING_PUBLIC=$(openssl pkey -in "$RUNNER_TEMP/smoke.pem" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n\r')
-          file=LumaLAN-2.0.0-windows-x64.exe
-          hash=$(sha256sum scan/LumaLAN.exe | cut -d' ' -f1)
+          file=LumaLAN-2.0.1-windows-x64.exe
+          hash=$(sha256sum scan/Pepsa.exe | cut -d' ' -f1)
           printf '%s\nsha256:%s' "$file" "$hash" > signature-input
           openssl pkeyutl -sign -inkey "$RUNNER_TEMP/smoke.pem" -rawin -in signature-input -out smoke.sig
           cargo test --frozen --release -- updater::tests::verify_release_fixture --exact --ignored --nocapture | tee signature.log
@@ -83,7 +83,7 @@ jobs:
       - name: Measure fresh idle client without any saved rooms
         continue-on-error: true
         run: |
-          $bin = (Resolve-Path scan/LumaLAN.exe).Path
+          $bin = (Resolve-Path scan/Pepsa.exe).Path
           $size = (Get-Item $bin).Length
           Write-Host "RESOURCE exe_bytes=$size dll_bytes=$((Get-Item scan/wintun.dll).Length)"
           $proc = Start-Process -FilePath $bin -WindowStyle Hidden -PassThru
@@ -98,10 +98,10 @@ jobs:
               if ($LASTEXITCODE) { throw 'Software rendering unavailable' }
               $gl = "$msys\ucrt64\bin"
               $sample = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\luma-idle"
-              Copy-Item scan/LumaLAN.exe,scan/wintun.dll,"$gl\opengl32.dll" -Destination $sample.FullName
+              Copy-Item scan/Pepsa.exe,scan/wintun.dll,"$gl\opengl32.dll" -Destination $sample.FullName
               $env:PATH = "$gl;$env:PATH"
               $env:GALLIUM_DRIVER='llvmpipe'
-              $proc = Start-Process -FilePath (Join-Path $sample.FullName LumaLAN.exe) -WindowStyle Hidden -PassThru
+              $proc = Start-Process -FilePath (Join-Path $sample.FullName Pepsa.exe) -WindowStyle Hidden -PassThru
               Start-Sleep -Seconds 15
               $proc.Refresh()
               if ($proc.HasExited) { throw "Software renderer exited: $($proc.ExitCode)" }
@@ -126,12 +126,12 @@ jobs:
           Copy-Item driver/wintun/LICENSE.txt scan/Wintun-LICENSE.txt
           Copy-Item README.md scan/
           Copy-Item PREVIEW-2.0.md scan/
-          Compress-Archive scan/* LumaLAN-2.0.0-windows-x64.zip
-          Write-Host "RESOURCE zip_bytes=$((Get-Item LumaLAN-2.0.0-windows-x64.zip).Length)"
-          Get-FileHash LumaLAN-2.0.0-windows-x64.zip | Format-List
+          Compress-Archive scan/* Pepsa-2.0.1-windows-x64.zip
+          Write-Host "RESOURCE zip_bytes=$((Get-Item Pepsa-2.0.1-windows-x64.zip).Length)"
+          Get-FileHash Pepsa-2.0.1-windows-x64.zip | Format-List
       - uses: actions/upload-artifact@v4
         with:
-          name: LumaLAN-2.0.0
-          path: LumaLAN-2.0.0-windows-x64.zip
+          name: Pepsa-2.0.1
+          path: Pepsa-2.0.1-windows-x64.zip
           compression-level: 0
           retention-days: 30

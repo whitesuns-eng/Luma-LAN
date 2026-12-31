@@ -1,4 +1,4 @@
-# Luma LAN 2.0 Preview
+# Pepsa 2.0.1
 
 Windows x64, Russian interface. Extract the full ZIP to a separate directory and exit the old client from its tray first. Back up your LumaLAN profile before trying a preview. This build uses the same profile location. Returning to a lower stable version requires manual installation.
 

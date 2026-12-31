@@ -3,8 +3,8 @@
 version = 4
 
 [[package]]
-name = "LumaLAN"
-version = "2.0.0"
+name = "Pepsa"
+version = "2.0.1"
 dependencies = [
  "argon2",
  "base64 0.22.1",

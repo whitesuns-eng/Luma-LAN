@@ -18,8 +18,8 @@ pub fn adapter(ip: &str) -> Result<std::sync::Arc<wintun::Session>, String> {
         .with_file_name("wintun.dll");
     let dll = unsafe { wintun::load_from_path(path) }.map_err(|e| e.to_string())?;
     for _attempt in 0..2 {
-        let name = format!("Luma-{}", &code()[..6]);
-        match wintun::Adapter::create(&dll, &name, "Luma LAN", None) {
+        let name = format!("Pepsa-{}", &code()[..6]);
+        match wintun::Adapter::create(&dll, &name, "Pepsa", None) {
             Ok(a) => {
                 let session = a.start_session(0x400000).map_err(|e| e.to_string())?;
                 let idx = a

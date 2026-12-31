@@ -302,7 +302,7 @@ impl Network{
     pub fn export(&self)->String{
         let mut b=self.board.lock().unwrap();
         b.guard.prune();
-        let mut out=format!("Luma LAN {}\nUTC_unix_ms\tpeer_slot\tevent\n",env!("CARGO_PKG_VERSION"));
+        let mut out=format!("Pepsa {}\nUTC_unix_ms\tpeer_slot\tevent\n",env!("CARGO_PKG_VERSION"));
         for (_,line) in &b.guard.records{out.push_str(line);out.push('\n');}
         out
     }

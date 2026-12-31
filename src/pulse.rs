@@ -296,7 +296,7 @@ impl Center{
             ui.small(format!("Для игрока · восстановлено FEC {}  /  копий {}",z.saved,z.copies));
             ui.horizontal_wrapped(|ui|{
                 if ui.button("Копировать отчёт").clicked(){
-                    ui.ctx().copy_text(format!("Luma LAN {} | UTC {}–{} | n={} | RTT median/P95/max={}/{}/{} ms | probe loss avg={:.2}% | jitter avg={:.1} ms | route changes={} | no path samples={} | room drops={} | FEC recovered={} | copies={}",updater::VERSION,iso(data[0].utc),iso(data.last().unwrap().utc),data.len(),z.median,z.p95,z.peak,z.loss,z.jitter,z.changes,z.offline,z.local,z.saved,z.copies));
+                    ui.ctx().copy_text(format!("Pepsa {} | UTC {}–{} | n={} | RTT median/P95/max={}/{}/{} ms | probe loss avg={:.2}% | jitter avg={:.1} ms | route changes={} | no path samples={} | room drops={} | FEC recovered={} | copies={}",updater::VERSION,iso(data[0].utc),iso(data.last().unwrap().utc),data.len(),z.median,z.p95,z.peak,z.loss,z.jitter,z.changes,z.offline,z.local,z.saved,z.copies));
                     self.notice="Отчёт скопирован без имён и IP".into();
                 }
                 if ui.button("Копировать CSV").clicked(){

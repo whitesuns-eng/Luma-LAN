@@ -82,7 +82,7 @@ impl App {
         if self.prefs.developer {
         ui.collapsing("Обновления · зеркало и восстановление",|ui|{
             ui.small("HTTPS-адрес папки на твоём VPS. Без логина и пароля. Оставь пустым для GitHub.");
-            *dirty|=ui.add(egui::TextEdit::singleline(&mut self.prefs.mirror).char_limit(512).hint_text("https://example.org/luma")).changed();
+            *dirty|=ui.add(egui::TextEdit::singleline(&mut self.prefs.mirror).char_limit(512).hint_text("https://example.org/Pepsa")).changed();
             if !self.prefs.mirror.trim().is_empty() && updater::mirror_url(&self.prefs.mirror).is_none(){
                 ui.colored_label(RED,"Неверный HTTPS-адрес · зеркало отключено");
             }
@@ -207,7 +207,7 @@ impl App {
             ui.strong("Трафик сети за сеанс");
             ui.label(format!("Входящий {:.3} МиБ   /   Исходящий {:.3} МиБ",mib(t.down),mib(t.up)));
             ui.label(format!("Из них служебный ↓ {:.3} МиБ   ↑ {:.3} МиБ",mib(t.control_down),mib(t.control_up)));
-            ui.small("Уровень Luma, без заголовков транспорта. FEC и копии входят в данные.");
+            ui.small("Уровень Pepsa, без заголовков транспорта. FEC и копии входят в данные.");
         });
         ui.label(format!(
             "Смен маршрута {} · обрывов {} · восстановлений {}",

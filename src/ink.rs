@@ -68,12 +68,12 @@ pub fn title(ui: &mut egui::Ui, powered: bool, count: usize) {
     p.text(
         o - vec2(0., 4.),
         Align2::LEFT_TOP,
-        "LUMA",
+        "Pepsa",
         FontId::proportional(27.),
         INK,
     );
     p.text(
-        o + vec2(82., 1.),
+        o + vec2(86., 1.),
         Align2::LEFT_TOP,
         "// LAN",
         FontId::monospace(17.),

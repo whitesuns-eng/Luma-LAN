@@ -155,7 +155,7 @@ unsafe fn window(a: Arc<Mutex<Data>>, x: i32, y: i32) -> bool {
         let h = CreateWindowExW(
             style,
             class,
-            w!("Luma HUD"),
+            w!("Pepsa HUD"),
             WS_POPUP,
             x,
             y,
