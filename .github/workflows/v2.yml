@@ -1,4 +1,4 @@
-name: Active standby comparison against 2.0 Preview
+name: Recovered path comparison against 2.0 Preview
 on:
   push:
     branches: ['preview/2.0.0']

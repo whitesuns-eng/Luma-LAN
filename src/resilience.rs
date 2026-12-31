@@ -161,7 +161,7 @@ impl Board {
             self.lanes.iter().any(|(&(who,j),alt)|who==id&&j!=i&&alt.h.ready
                 && !Self::stale(alt)&&!alt.tx.is_closed()&&alt.tx.capacity()>=96
                 &&alt.h.rtt.saturating_add(28)<path.h.rtt);
-        let impaired=path.h.loss>=2. || path.h.jitter>=14. || faster;
+        let impaired=path.h.routing_loss()>=2. || path.h.jitter>=14. || faster;
         // A shared direct-path stall can leave two apparently fresh but
         // unreachable backups ahead of the independent relay in the ranking.
         let shared=small && i!=3 && age>=36 && !path.h.idle &&
@@ -185,7 +185,7 @@ impl Board {
         }else{packet};
         let sent=mirror && path.tx.try_send(packet.clone()).is_ok();
         if mirror || !sent {
-            let severe=duplicate && (path.h.loss>=8. || path.h.jitter>=35. || (age>=100 && !Self::stale(path)));
+            let severe=duplicate && (path.h.routing_loss()>=8. || path.h.jitter>=35. || (age>=100 && !Self::stale(path)));
             let mut delivered=sent;
             let mut copies=0;
             let mut ranked=self.backups(id,i);

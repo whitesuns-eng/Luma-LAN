@@ -426,6 +426,7 @@ pub struct Report {
 }
 #[derive(Default, Clone)]
 struct Health {
+    recovered_window:bool,
     progress:Option<(u32,Instant)>,
     inbound:Option<Instant>,
     echo:Option<(Instant,u32)>,
@@ -439,10 +440,11 @@ struct Health {
     block: u8,
 }
 impl Health {
+    fn routing_loss(&self)->f32{if self.recovered_window{self.loss.min(1.)}else{self.loss}}
     fn score(&self, gap: u64) -> u32 {
         (self.rtt as f32
             + self.jitter * 2.4 + (self.jitter-12.).max(0.) * 1.6
-            + self.loss * 10.
+            + self.routing_loss() * 10.
             + (if self.kind == "P2P" { 0. } else { 12. })) as u32
             + gap.min(5) as u32 * 220
     }
@@ -1242,6 +1244,7 @@ async fn pump(
         if ping>0{h.jitter=h.jitter*0.8+ms.abs_diff(h.rtt)as f32*0.2;}
         h.rtt=ms;h.kind=kind(ep,c);
         eco=opts.eco;
+        h.recovered_window=n>=8 && probes.iter().take(n).rev().take(8).all(|(_,ok)|*ok);
         let short_loss=probes.iter().take(n).rev().take(6).filter(|(_,ok)|!*ok).count();
         let recent=if short_loss>=2{8.0}else if short_loss==1{3.0}else{0.0};
         protection=(protection*0.78).max(h.loss).max(remote_loss).max(recent);

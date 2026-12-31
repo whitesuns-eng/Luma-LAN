@@ -210,12 +210,13 @@ impl Board{
         }
         // Only accelerate when independent active probes agree. A single
         // quiet or slow path still uses the normal RTT-dependent limit.
-        if smart && self.changed.get(&id).is_none_or(|t|t.elapsed()>=Duration::from_secs(2)) && current.is_some_and(|i|i!=3) && !self.guard.pins.contains_key(&id) {
+        if smart && self.changed.get(&id).is_none_or(|t|t.elapsed()>=Duration::from_millis(300)) && current.is_some_and(|i|i!=3) && !self.guard.pins.contains_key(&id) {
             if let Some(d)=self.lanes.get(&(id,3)){
                 if d.h.ready && !d.h.idle && d.h.rtt>0 && d.h.rtt<=180 && d.ack.elapsed().as_millis()<65
                     && !d.tx.is_closed() && d.tx.capacity()>=96 {
                     let mut paths=0;
                     let mut quiet=true;
+                    let mut gap=false;
                     let mut stalled=self.activity.get(&id).is_some_and(|t|t.elapsed()<Duration::from_secs(1));
                     for (&(who,j),p) in &self.lanes {
                         if who!=id||j==3||!p.h.ready||p.h.idle||p.tx.is_closed(){continue}
@@ -228,13 +229,13 @@ impl Board{
                             continue
                         }
                         paths+=1;
-                        stalled &= p.h.progress.is_some_and(|(_,t)|t.elapsed().as_millis()>=35)
-                            && p.ack.elapsed().as_millis()>=16 && p.h.inbound.is_some_and(|t|t.elapsed().as_millis()>=12);
+                        gap |= p.ack.elapsed().as_millis()>=30;
+                        stalled &= p.h.progress.is_some_and(|(_,t)|t.elapsed().as_millis()>=35);
                         // Late probe replies alone do not imply a silent tunnel.
                         quiet &= p.ack.elapsed().as_millis()>=40 &&
                             p.h.inbound.is_some_and(|t|t.elapsed().as_millis()>=40);
                     }
-                    if paths>=2 && (quiet||stalled){return Some(3)}
+                    if paths>=2 && (quiet||(stalled&&gap)){return Some(3)}
                 }
             }
         }
@@ -250,7 +251,7 @@ impl Board{
                 let p=self.lanes.get(&(id,i))?;
                 let alt=&self.lanes[&(id,j)];
                 let rising=self.guard.trend.get(&(id,i)).is_some_and(|t|t.2>=2);
-                let unstable=rising||p.h.jitter>=14. || p.h.loss>=2.5 || p.tx.capacity()<96;
+                let unstable=rising||p.h.jitter>=14. || p.h.routing_loss()>=2.5 || p.tx.capacity()<96;
                 if !alt.h.ready || Self::stale(alt) || alt.tx.is_closed() || alt.tx.capacity()<96{return self.pick(id,smart);}
                 if unstable && self.changed.get(&id).is_none_or(|t|t.elapsed().as_secs()>=8) && alt.h.score(0).saturating_add(30)<p.h.score(0)
                     && self.guard.healthy.get(&(id,j)).is_some_and(|t|t.elapsed()>=Duration::from_millis(600)){
