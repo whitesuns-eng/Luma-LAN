@@ -125,6 +125,7 @@ impl Settings {
     }
 }
 struct App {
+    center:pulse::Center,
     history_save:Option<std::time::Instant>,
     frames:fps::Monitor,
     updates: updater::Updater,
@@ -174,6 +175,7 @@ impl App {
         let active:Vec<_>=prefs.rooms.iter().enumerate().filter(|(_,r)|r.enabled).map(|(i,_)|i).collect();
         let target = prefs.startup();
         let mut a = Self {
+            center:Default::default(),
             history_save:None,
             frames:Default::default(),
             updates:Default::default(),
@@ -467,6 +469,7 @@ impl App {
                                                 for (label, k) in [
                                                     ("Отключиться", 0),
                                                     ("Подключиться", 1),
+                                                    ("Центр связи", 10),
                                                     ("Вывести в HUD", 2),
                                                     ("Копировать имя", 3),
                                                     (if r.favorite {"Убрать из избранного"}else{"В избранное"},9),
@@ -474,7 +477,7 @@ impl App {
                                                     ("Забыть сеть", 5),
                                                 ] {
                                                     if active && matches!(k, 1 | 4 | 5)
-                                                        || !active && matches!(k, 0 | 2)
+                                                        || !active && matches!(k, 0 | 2 | 10)
                                                     {
                                                         continue;
                                                     }
@@ -636,6 +639,7 @@ impl App {
         if let Some((i, k)) = cmd {
             self.msg.clear();
             match k {
+                10 => {self.center.open(i,self.selected);}
                 9 => {self.prefs.rooms[i].favorite^=true;*dirty=true;}
                 7 => self.begin(true),
                 8 => self.begin(false),
@@ -801,7 +805,7 @@ impl eframe::App for App {
         self.updates.mirror.clone_from(&self.prefs.mirror);
         self.updates.tick(self.prefs.updates_disabled);
         let idle=ctx.input(|i|!i.focused)&&self.hud.is_none();
-        ctx.request_repaint_after(Duration::from_millis(if idle{1000}else{300}));
+        ctx.request_repaint_after(Duration::from_millis(if idle{1500}else if self.center.room.is_some()||self.hud.is_some(){300}else{650}));
         let changes:Vec<_>=self.nets.iter().filter_map(|(&i,n)|n.view.lock().unwrap().reassign.map(|ip|(i,ip))).collect();
         for (i,ip) in changes{
             self.nets.remove(&i);self.prefs.rooms[i].preferred=ip;self.launch(i);
@@ -862,10 +866,12 @@ impl eframe::App for App {
                     }
                     title(ui, on, online);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.editing || self.options {
+                        if self.editing || self.options || self.center.room.is_some() {
+                        
                             if tool(ui, 4, false, "Закрыть") {
                                 self.editing = false;
                                 self.options = false;
+                                self.center.room=None;
                                 self.msg.clear();
                             }
                         } else {
@@ -906,7 +912,13 @@ impl eframe::App for App {
                         ui.colored_label(RED, &self.msg);
                     });
                 }
-                if self.options {
+                if let Some(idx)=self.center.room {
+                    if let (Some(s),Some(room))=(states.get(&idx),self.prefs.rooms.get(idx)){
+                        egui::ScrollArea::vertical().id_salt("center").show(ui,|ui|{
+                            self.center.show(ui,&room.name,s,self.prefs.developer);
+                        });
+                    }else{self.center.room=None;}
+                } else if self.options {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.label(R::new("НАСТРОЙКИ").strong().size(18.));
                         ui.separator();
