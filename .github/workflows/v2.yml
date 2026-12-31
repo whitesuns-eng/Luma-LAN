@@ -1,4 +1,4 @@
-name: Correlated path check against 2.0 Preview
+name: Datagram recovery vs 7c34760
 on:
   push:
     branches: ['preview/2.0.0']
@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ matrix.version == 'before' && '5cabf09803f3653be63258b4eb93227899114250' || github.sha }}
+          ref: ${{ matrix.version == 'before' && '7c347603600f2f4e12bb297bf347a59c077f114b' || github.sha }}
           path: candidate
           persist-credentials: false
       - name: Build and measure one minute without faults

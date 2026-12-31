@@ -213,6 +213,11 @@ mod wire_bench {
         }
         println!("RESULT both_selected_relay_ms={to_backup:?} clean_window sent={stable_sent} lost={stable_lost} switches={stable_switches:?} direct_outage_first_delivery_us={fail:?} restored_us={restored:?}");
         let lost=times.len()-delays.len();
+        if !*CLEAN.get().unwrap(){
+            let blackout=times.iter().zip(&got).filter(|&(t,ok)|(245000000..252000000).contains(t)&&!*ok).count();
+            let cut=times.iter().zip(&got).filter(|&(t,ok)|(43000000..48000000).contains(&(*t%60000000))&&!*ok).count();
+            println!("RESULT losses blackout={blackout} direct_cuts={cut} other={}",lost-blackout-cut);
+        }
         println!("RESULT seconds={secs} sent={} received={} lost={lost} p50us={} p95us={} p99us={} max_gap_us={gap:?} over500ms={pauses:?} tx_gap_us={send_gap} reserved={} up={} down={} control={}",times.len(),delays.len(),us(50),us(95),us(99),0,after.up-before.up,after.down-before.down,after.control_up+after.control_down-before.control_up-before.control_down);
         assert!(delays.len()>times.len()*8/10);
         assert_eq!(jobs.len(),6);assert!(!sync.0.is_finished());

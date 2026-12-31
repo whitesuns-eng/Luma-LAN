@@ -34,7 +34,10 @@ impl Buffer {
         }
         let gap = n != self.next;
         self.jitter = (self.jitter * 0.94 + if gap { 4. } else { 0. }).min(32.);
-        let hold = if smooth {
+        // Don't compound a missing UDP datagram with another full timer tick.
+        let realtime=frame.len()<=768 && frame.get(9)==Some(&17) && frame[0]==0x45 &&
+            frame[6]&0x3f==0 && frame[7]==0;
+        let hold = if realtime && (n.saturating_sub(self.next)>1 || self.transit>10.) {0} else if smooth {
             (3 + (self.jitter*0.55+self.transit*0.45) as u64).min(22)
         } else {
             0
@@ -164,16 +167,21 @@ impl Board {
         let impaired=path.h.routing_loss()>=2. || path.h.jitter>=14. || faster;
         // A shared direct-path stall can leave two apparently fresh but
         // unreachable backups ahead of the independent relay in the ranking.
-        let shared=small && i!=3 && age>=36 && !path.h.idle &&
+        let rescue=small && i!=3 && !path.h.idle && age>=20 &&
+            path.h.progress.is_some_and(|(_,t)|t.elapsed().as_millis()>=22) &&
+            self.lanes.iter().any(|(&(who,j),p)|who==id&&j!=i&&j!=3&&p.h.ready&&!p.h.idle&&
+                p.h.progress.is_some_and(|(_,t)|(22..125).contains(&t.elapsed().as_millis()))) &&
+            self.lanes.get(&(id,3)).is_some_and(|p|p.h.rtt>0&&p.h.rtt<160&&p.h.ready&&!Self::stale(p)&&!p.tx.is_closed());
+        let shared=rescue || small && i!=3 && age>=36 && !path.h.idle &&
             !self.lanes.iter().any(|(&(who,j),p)|who==id&&j!=3&&p.h.ready&&!p.tx.is_closed()
                 &&p.ack.elapsed().as_millis()<32);
         let risk = age >= deadline || impaired || shared;
         let window = self.protect.entry(id).or_insert(None);
-        if risk && window.is_none_or(|t| t.elapsed().as_secs() >= 6) {
+        if risk && !rescue && window.is_none_or(|t| t.elapsed().as_secs() >= 6) {
             *window = Some(Instant::now());
         }
         let mirror =
-            small && (self.guard.active(id) || risk || window.is_some_and(|t| t.elapsed().as_millis() < 850));
+            small && ((self.guard.active(id) && (i!=3 || age>=35)) || risk || window.is_some_and(|t| t.elapsed().as_millis() < 420));
         let counter = self.numbers.entry(id).or_default();
         *counter += 1;
         let mut packet = Vec::with_capacity(d.len() + 12);

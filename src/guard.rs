@@ -261,6 +261,12 @@ impl Board{
                 if let Some(&j)=self.guard.spare.get(&id){return Some(j);}
             }else if self.guard.pins.contains_key(&id){return current;}
         }
+        // Ignore small differences in historical scores between responsive lanes.
+        if smart && !self.guard.pins.contains_key(&id) && current.is_some_and(|i|i!=3 &&
+            self.lanes.get(&(id,i)).is_some_and(|p|p.h.ready && !p.tx.is_closed() && p.tx.capacity()>=96 &&
+            p.h.rtt>0 && p.h.rtt<=85 && p.h.routing_loss()<3. && p.h.jitter<18. && !Self::stale(p)) &&
+            !self.lanes.iter().any(|(&(who,j),alt)|who==id && j!=i && alt.h.ready && alt.h.rtt>0 &&
+                alt.h.rtt+30<self.lanes[&(id,i)].h.rtt && !Self::stale(alt))) { return current; }
         if smart && !self.guard.pins.contains_key(&id) {
             if let (Some(i),Some(&j))=(current,self.guard.spare.get(&id)){
                 let p=self.lanes.get(&(id,i))?;
