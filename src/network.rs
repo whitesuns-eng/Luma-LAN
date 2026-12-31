@@ -426,6 +426,7 @@ pub struct Report {
 }
 #[derive(Default, Clone)]
 struct Health {
+    inbound:Option<Instant>,
     echo:Option<(Instant,u32)>,
     fragment:usize,
     idle:bool,
@@ -1152,6 +1153,8 @@ async fn pump(
         }
         msg=c.read_datagram()=>{
         let data=msg?;
+        h.inbound=Some(Instant::now());
+        if let Some(p)=r.board.lock().unwrap().lanes.get_mut(&(id,i)){if p.connection==tag{p.h.inbound=h.inbound;}}
         r.view.lock().unwrap().traffic.packet(false,&data);
         if data.len()<5{continue}
         let num=u32::from_be_bytes(data[1..5].try_into()?);

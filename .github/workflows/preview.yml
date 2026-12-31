@@ -90,7 +90,22 @@ jobs:
           try {
             Start-Sleep -Seconds 15
             $proc.Refresh()
-            if ($proc.HasExited) { throw 'No idle sample available' }
+            if ($proc.HasExited) {
+              Write-Host "Native graphics launch exited with $($proc.ExitCode). Retrying with isolated software OpenGL."
+              $savedPath=$env:PATH
+              $msys = 'C:\msys64'
+              & "$msys\usr\bin\pacman.exe" -Sy --noconfirm mingw-w64-x86_64-mesa
+              if ($LASTEXITCODE) { throw 'Software rendering unavailable' }
+              $gl = "$msys\mingw64\bin"
+              $sample = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\luma-idle"
+              Copy-Item scan/LumaLAN.exe,scan/wintun.dll,"$gl\opengl32.dll" -Destination $sample.FullName
+              $env:PATH = "$gl;$env:PATH"
+              $env:GALLIUM_DRIVER='llvmpipe'
+              $proc = Start-Process -FilePath "$sample\LumaLAN.exe" -WindowStyle Hidden -PassThru
+              Start-Sleep -Seconds 15
+              $proc.Refresh()
+              if ($proc.HasExited) { throw "Software renderer exited: $($proc.ExitCode)" }
+            }
             $start = $proc.TotalProcessorTime.TotalSeconds
             $timer = [Diagnostics.Stopwatch]::StartNew()
             $mem = @()
@@ -103,6 +118,7 @@ jobs:
             $cpu=100*($proc.TotalProcessorTime.TotalSeconds-$start)/$timer.Elapsed.TotalSeconds/[Environment]::ProcessorCount
             Write-Host "RESOURCE cpu_pct=$cpu logical_cpu=$([Environment]::ProcessorCount) mean_working_set=$(($mem | Measure-Object -Average).Average) peak_working_set=$(($mem | Measure-Object -Maximum).Maximum)"
           } finally {
+            if ($savedPath) { $env:PATH=$savedPath }
             if (!$proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
           }
       - name: Package preview

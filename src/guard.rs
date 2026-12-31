@@ -210,7 +210,7 @@ impl Board{
         }
         // Only accelerate when independent active probes agree. A single
         // quiet or slow path still uses the normal RTT-dependent limit.
-        if smart && current.is_some_and(|i|i!=3) && !self.guard.pins.contains_key(&id) {
+        if smart && self.changed.get(&id).is_none_or(|t|t.elapsed()>=Duration::from_secs(2)) && current.is_some_and(|i|i!=3) && !self.guard.pins.contains_key(&id) {
             if let Some(d)=self.lanes.get(&(id,3)){
                 if d.h.ready && !d.h.idle && d.h.rtt>0 && d.h.rtt<=180 && d.ack.elapsed().as_millis()<45
                     && !d.tx.is_closed() && d.tx.capacity()>=96 {
@@ -223,7 +223,9 @@ impl Board{
                             continue
                         }
                         paths+=1;
-                        quiet &= p.ack.elapsed().as_millis()>=38;
+                        // Late probe replies alone do not imply a silent tunnel.
+                        quiet &= p.ack.elapsed().as_millis()>=40 &&
+                            p.h.inbound.is_some_and(|t|t.elapsed().as_millis()>=40);
                     }
                     if paths>=2 && quiet{return Some(3)}
                 }

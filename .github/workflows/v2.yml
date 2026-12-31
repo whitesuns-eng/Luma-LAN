@@ -1,4 +1,4 @@
-name: V2 adaptive wake and failover
+name: V2 bidirectional route confirmation
 on:
   push:
     branches: ['preview/2.0.0']
