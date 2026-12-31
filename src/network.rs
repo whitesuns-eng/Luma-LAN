@@ -502,7 +502,7 @@ impl Board {
             (
                 Self::stale(p),
                 if smart {
-                    self.cost(*k,p).saturating_add(if k.1==3||p.h.kind=="RELAY"{40}else{0})
+                    self.cost(**k,p).saturating_add(if k.1==3||p.h.kind=="RELAY"{40}else{0})
                 } else {
                     k.1 as u32
                 },

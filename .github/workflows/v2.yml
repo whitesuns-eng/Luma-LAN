@@ -1,4 +1,4 @@
-name: V2 paired Windows transport
+name: V2 route recovery and stable delivery
 on:
   push:
     branches: ['preview/2.0.0']

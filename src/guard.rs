@@ -208,6 +208,25 @@ impl Board{
                 return Some(i);
             }
         }
+        // Only accelerate when independent active probes agree. A single
+        // quiet or slow path still uses the normal RTT-dependent limit.
+        if smart && current.is_some_and(|i|i!=3) && !self.guard.pins.contains_key(&id) {
+            if let Some(d)=self.lanes.get(&(id,3)){
+                if d.h.ready && !d.h.idle && d.h.rtt>0 && d.h.rtt<=180 && d.ack.elapsed().as_millis()<45
+                    && !d.tx.is_closed() && d.tx.capacity()>=96 {
+                    let mut paths=0;
+                    let mut quiet=true;
+                    for (&(who,j),p) in &self.lanes {
+                        if who!=id||j==3||!p.h.ready||p.h.idle||p.tx.is_closed(){continue}
+                        paths+=1;
+                        quiet &= p.ack.elapsed().as_millis()>=50;
+                    }
+                    if paths>=2 && quiet{return Some(3)}
+                }
+            }
+        }
+        if current==Some(3)&&self.changed.get(&id).is_some_and(|t|t.elapsed().as_millis()<400)
+            &&self.lanes.get(&(id,3)).is_some_and(|p|p.h.ready&&!p.tx.is_closed()&&!Self::stale(p)){return current}
         if let Some(i)=current{
             if self.lanes.get(&(id,i)).is_none_or(|p|!p.h.ready||Self::stale(p)){
                 if let Some(&j)=self.guard.spare.get(&id){return Some(j);}
@@ -361,6 +380,19 @@ fn pulse_budget_and_recent_udp(){
     b.resume_recent(1,false);
     assert_eq!(q.len(),3);
     assert_eq!(q.try_recv().unwrap().last(),Some(&6));
+}
+#[test]
+fn correlated_stalls_need_independent_confirmation(){
+    let mut b=Board::default();let mut queues=vec![];
+    for i in [1,2,3]{
+        let(mut p,q)=path(if i==3{95}else{47});
+        if i!=3{p.ack=Instant::now()-Duration::from_millis(65);}
+        b.lanes.insert((1,i),p);queues.push(q);
+    }
+    b.selected.insert(1,1);
+    assert_eq!(b.guarded(1,true),Some(3));
+    b.lanes.get_mut(&(1,2)).unwrap().ack=Instant::now();
+    assert_eq!(b.guarded(1,true),Some(1));
 }
 #[test]
 fn direct_path_tolerates_brief_ack_gap(){
