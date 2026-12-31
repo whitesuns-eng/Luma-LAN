@@ -173,7 +173,7 @@ impl Board {
             *window = Some(Instant::now());
         }
         let mirror =
-            small && (self.guard.active(id) || risk || window.is_some_and(|t| t.elapsed().as_millis() < 1200));
+            small && (self.guard.active(id) || risk || window.is_some_and(|t| t.elapsed().as_millis() < 850));
         let counter = self.numbers.entry(id).or_default();
         *counter += 1;
         let mut packet = Vec::with_capacity(d.len() + 12);

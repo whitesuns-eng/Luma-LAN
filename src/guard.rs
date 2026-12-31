@@ -216,16 +216,20 @@ impl Board{
                     && !d.tx.is_closed() && d.tx.capacity()>=96 {
                     let mut paths=0;
                     let mut quiet=true;
-                    let mut stalled=true;
+                    let mut stalled=self.activity.get(&id).is_some_and(|t|t.elapsed()<Duration::from_secs(1));
                     for (&(who,j),p) in &self.lanes {
                         if who!=id||j==3||!p.h.ready||p.h.idle||p.tx.is_closed(){continue}
                         if p.h.rtt==0||p.h.rtt>90 {
-                            if current==Some(j){quiet=false;stalled=false;}
+                            if current==Some(j){
+                                let silent=p.h.progress.is_some_and(|(_,t)|t.elapsed().as_millis()>=22);
+                                quiet &= silent;
+                                stalled &= silent;
+                            }
                             continue
                         }
                         paths+=1;
-                        stalled &= p.h.progress.is_some_and(|(_,t)|t.elapsed().as_millis()>=32)
-                            && p.ack.elapsed().as_millis()>=12 && p.h.inbound.is_some_and(|t|t.elapsed().as_millis()>=10);
+                        stalled &= p.h.progress.is_some_and(|(_,t)|t.elapsed().as_millis()>=35)
+                            && p.ack.elapsed().as_millis()>=16 && p.h.inbound.is_some_and(|t|t.elapsed().as_millis()>=12);
                         // Late probe replies alone do not imply a silent tunnel.
                         quiet &= p.ack.elapsed().as_millis()>=40 &&
                             p.h.inbound.is_some_and(|t|t.elapsed().as_millis()>=40);
@@ -350,6 +354,7 @@ fn two_warm_reserves_and_adaptive_copies(){
     assert_eq!(queues[2].try_recv().unwrap(),frame);
     b.forward(1,vec![42;64],false);
     assert_eq!(queues[1].len()+queues[2].len(),0);
+    assert!(queues[0].try_recv().is_ok());
     b.lanes.get_mut(&(1,1)).unwrap().h.progress=Some((5,Instant::now()));
     assert!(b.forward(1,vec![42;64],true));
     assert_eq!(queues[0].len(),1);
