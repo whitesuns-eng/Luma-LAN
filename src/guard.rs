@@ -392,12 +392,16 @@ fn correlated_stalls_need_independent_confirmation(){
     let mut b=Board::default();let mut queues=vec![];
     for i in [1,2,3]{
         let(mut p,q)=path(if i==3{95}else{47});
-        if i!=3{p.ack=Instant::now()-Duration::from_millis(65);}
+        if i!=3{p.ack=Instant::now()-Duration::from_millis(65);p.h.inbound=Some(p.ack);}
         b.lanes.insert((1,i),p);queues.push(q);
     }
     b.selected.insert(1,1);
     assert_eq!(b.guarded(1,true),Some(3));
-    b.lanes.get_mut(&(1,2)).unwrap().ack=Instant::now();
+    b.lanes.get_mut(&(1,2)).unwrap().h.inbound=Some(Instant::now());
+    assert_eq!(b.guarded(1,true),Some(1));
+    let lane=b.lanes.get_mut(&(1,2)).unwrap();
+    lane.h.inbound=Some(lane.ack);
+    lane.ack=Instant::now();
     assert_eq!(b.guarded(1,true),Some(1));
 }
 #[test]

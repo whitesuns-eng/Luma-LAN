@@ -94,7 +94,7 @@ jobs:
               Write-Host "Native graphics launch exited with $($proc.ExitCode). Retrying with isolated software OpenGL."
               $savedPath=$env:PATH
               $msys = 'C:\msys64'
-              & "$msys\usr\bin\pacman.exe" -Sy --noconfirm mingw-w64-x86_64-mesa
+              & "$msys\usr\bin\bash.exe" -lc 'pacman -Sy --noconfirm mingw-w64-x86_64-mesa'
               if ($LASTEXITCODE) { throw 'Software rendering unavailable' }
               $gl = "$msys\mingw64\bin"
               $sample = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\luma-idle"
