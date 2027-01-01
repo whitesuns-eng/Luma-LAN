@@ -7,14 +7,14 @@ fn render(n: usize, pixels: &[u8], side: usize, channels: usize) -> Vec<u8> {
             for row in y*side/n..(y+1)*side/n {
                 for col in x*side/n..(x+1)*side/n {
                     let offset=(row*side+col)*channels;
-                    let a=pixels[offset+3] as u64;
+                    let a=match pixels[offset+3] {0..=4=>0,245..=255=>255,v=>v as u64};
                     value+=pixels[offset] as u64*a;
                     alpha+=a;
                     count+=1;
                 }
             }
             let grey=((value+alpha/2)/alpha.max(1)) as u8;
-            out.extend([grey,grey,grey,((alpha+count/2)/count) as u8]);
+            out.extend([grey,grey,grey,match ((alpha+count/2)/count) as u8 { 248..=255=>255,v=>v }]);
         }
     }
     assert_eq!(out[3],0,"opaque corner at {n}px");
