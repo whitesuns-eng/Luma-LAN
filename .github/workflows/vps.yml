@@ -28,10 +28,10 @@ jobs:
           set -euo pipefail
           test "$(target/release/pepsa-vps --print-id)" = "$(target/release/pepsa-vps --print-id)"
           cp target/release/pepsa-vps .
-          tar czf Pepsa-VPS-2.0.2-linux-x64.tar.gz pepsa-vps README.md Caddyfile pepsa-vps.service Cargo.lock mirror.py MIRROR.md
-          sha256sum Pepsa-VPS-2.0.2-linux-x64.tar.gz
+          tar czf Pepsa-VPS-2.0.3-linux-x64.tar.gz pepsa-vps README.md Caddyfile pepsa-vps.service Cargo.lock mirror.py MIRROR.md
+          sha256sum Pepsa-VPS-2.0.3-linux-x64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
-          name: Pepsa-VPS-2.0.2
-          path: vps/Pepsa-VPS-2.0.2-linux-x64.tar.gz
+          name: Pepsa-VPS-2.0.3
+          path: vps/Pepsa-VPS-2.0.3-linux-x64.tar.gz
           retention-days: 30

@@ -1,6 +1,6 @@
 [package]
 name = "pepsa-vps"
-version = "2.0.2"
+version = "2.0.3"
 edition = "2024"
 [dependencies]
 iroh = "=0.95.1"

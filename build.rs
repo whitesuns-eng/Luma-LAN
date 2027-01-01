@@ -3,17 +3,23 @@ fn render(n: usize, pixels: &[u8], side: usize, channels: usize) -> Vec<u8> {
     let mut out=Vec::with_capacity(n*n*4);
     for y in 0..n {
         for x in 0..n {
-            let (mut value,mut count)=(0u64,0u64);
+            let (mut value,mut alpha,mut count)=(0u64,0u64,0u64);
             for row in y*side/n..(y+1)*side/n {
                 for col in x*side/n..(x+1)*side/n {
-                    value+=pixels[(row*side+col)*channels] as u64;
+                    let offset=(row*side+col)*channels;
+                    let a=pixels[offset+3] as u64;
+                    value+=pixels[offset] as u64*a;
+                    alpha+=a;
                     count+=1;
                 }
             }
-            let grey=(value/count) as u8;
-            out.extend([grey,grey,grey,255]);
+            let grey=((value+alpha/2)/alpha.max(1)) as u8;
+            out.extend([grey,grey,grey,((alpha+count/2)/count) as u8]);
         }
     }
+    assert_eq!(out[3],0,"opaque corner at {n}px");
+    assert!(out.chunks_exact(4).any(|p|p[3]==255 && p[0]>220));
+    assert!(out.chunks_exact(4).any(|p|p[3]==255 && p[0]<35));
     out
 }
 fn main() {
@@ -22,6 +28,7 @@ fn main() {
     let mut pixels=vec![0;reader.output_buffer_size().unwrap()];
     let info=reader.next_frame(&mut pixels).unwrap();
     assert_eq!(info.width,info.height);
+    assert_eq!(info.color_type,png::ColorType::Rgba);
     assert_eq!(info.bit_depth,png::BitDepth::Eight);
     let render=|n|render(n,&pixels,info.width as usize,info.color_type.samples());
     println!("cargo:rerun-if-changed=build.rs");
@@ -53,7 +60,14 @@ fn main() {
                 bmp.extend([p[2], p[1], p[0], p[3]])
             }
         }
-        bmp.resize(bmp.len() + n * n.div_ceil(32) * 4, 0);
+        let stride=n.div_ceil(32)*4;
+        for line in pixels.chunks_exact(4*n).rev(){
+            let mut mask=vec![0u8;stride];
+            for (x,p) in line.chunks_exact(4).enumerate(){
+                if p[3]==0 { mask[x/8]|=128>>(x%8); }
+            }
+            bmp.extend(mask);
+        }
         ico.extend([n as u8, n as u8, 0, 0, 1, 0, 32, 0]);
         ico.extend((bmp.len() as u32).to_le_bytes());
         ico.extend(((6 + 16 * sizes.len() + payload.len()) as u32).to_le_bytes());

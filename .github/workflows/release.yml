@@ -2,13 +2,13 @@ name: Windows release
 on:
   push:
     branches: [main]
-    paths: ['.github/publish-Pepsa-2.0.2']
+    paths: ['.github/publish-Pepsa-2.0.3']
   workflow_dispatch:
     inputs:
       version:
         description: Release number matching Cargo.toml
         required: true
-        default: '2.0.2'
+        default: '2.0.3'
         type: string
 permissions:
   contents: read
@@ -16,7 +16,7 @@ jobs:
   windows:
     if: github.ref == 'refs/heads/main'
     env:
-      VERSION: ${{ inputs.version || '2.0.2' }}
+      VERSION: ${{ inputs.version || '2.0.3' }}
       LUMA_SIGNING_PUBLIC_KEY: ${{ vars.LUMA_SIGNING_PUBLIC_KEY }}
     runs-on: windows-latest
     timeout-minutes: 35
@@ -32,7 +32,7 @@ jobs:
           if ($env:LUMA_SIGNING_PUBLIC_KEY -cnotmatch '^[a-f0-9]{64}$') { throw 'Configure the Ed25519 public key before releasing' }
           $pkg=(cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
           if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$' -or $pkg.version -ne $env:VERSION) { throw 'Version mismatch' }
-          if ((git hash-object docs/Pepsa.png) -ne 'c6eaea6954db141ac0784f9cbd960f43e1347c85' -and $env:VERSION -eq '2.0.2') { throw 'Incorrect logo' }
+          if ((git hash-object docs/Pepsa.png) -ne '4320e98283cbce2c436f39b5106731891395e796' -and $env:VERSION -eq '2.0.3') { throw 'Incorrect logo' }
           git ls-files
           rustc -Vv
           if (Test-Path target) { throw 'Expected fresh checkout' }
@@ -98,7 +98,7 @@ jobs:
 
   linux:
     env:
-      VERSION: ${{ inputs.version || '2.0.2' }}
+      VERSION: ${{ inputs.version || '2.0.3' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -137,7 +137,7 @@ jobs:
       contents: write
       actions: read
     env:
-      VERSION: ${{ inputs.version || '2.0.2' }}
+      VERSION: ${{ inputs.version || '2.0.3' }}
     steps:
       - name: Fetch the tested package
         env:
@@ -186,7 +186,7 @@ jobs:
 
           **Connection Center** — Inspect ping, jitter and probe loss, see the paths to each player, and compare 30-second checks. The local timeline can include RTSS frame rates when recording is enabled.
 
-          **Routing** — Earlier UDP protection during an outage, improved standby selection and shorter duplication after recovery. See the [controlled Windows comparison](https://github.com/whitesuns-eng/Pepsa/actions/runs/53002751461). Real-world results depend on both networks.
+          **Transparent icon** — The Pepsa logo now blends into the desktop, taskbar, tray and website without a white square background.
 
           **Privacy** — Peer relay is off by default. Trusted intermediaries can read forwarded UDP packets. Files require recipient approval and are saved as .bin without being opened.
 
