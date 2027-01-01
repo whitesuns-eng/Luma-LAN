@@ -33,7 +33,8 @@ jobs:
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" > release.json
           version=$(jq -er '.tag_name | capture("^v(?<v>[0-9]+[.][0-9]+[.][0-9]+)$").v' release.json)
-          file="LumaLAN-$version-windows-x64.exe"
+          file="Pepsa-$version-windows-x64.exe"
+          if [ "$version" = "2.0.1" ]; then file="LumaLAN-$version-windows-x64.exe"; fi
           jq -e --arg file "$file" '
             select(.draft==false and .prerelease==false)
             | select(any(.assets[]; .name==($file+".sig") and .size==64 and .state=="uploaded"))
@@ -63,12 +64,12 @@ jobs:
           SITE: ${{ steps.deploy.outputs.page_url }}
         run: |
           set -eu
-          link=$(grep -oE 'https://github.com/whitesuns-eng/Luma-LAN/releases/download/[^"]+-windows-x64.zip' docs/index.html | head -1)
+          link=$(grep -oE 'https://github.com/whitesuns-eng/Pepsa/releases/download/[^"]+-windows-x64.zip' docs/index.html | head -1)
           test -n "$link"
           for attempt in {1..18}; do
             if curl -fsSL --max-time 12 "${SITE}version.json?revision=$GITHUB_SHA" -o manifest.json && cmp docs/version.json manifest.json && curl -fsSL --max-time 12 "$SITE?revision=$GITHUB_SHA" -o deployed.html && grep -Fq "$link" deployed.html && curl -fsSL --max-time 30 "$link" -o download.zip && unzip -tq download.zip; then
               if grep -q 'Pepsa-VPS-' deployed.html; then
-                vps=$(grep -oE 'https://github.com/whitesuns-eng/Luma-LAN/releases/download/[^"]+-linux-x64.tar.gz' deployed.html | head -1)
+                vps=$(grep -oE 'https://github.com/whitesuns-eng/Pepsa/releases/download/[^"]+-linux-x64.tar.gz' deployed.html | head -1)
                 curl -fsSL --retry 4 "$vps" -o server.tar.gz
                 tar tzf server.tar.gz > /dev/null
               fi

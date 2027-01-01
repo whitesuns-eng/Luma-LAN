@@ -4,17 +4,17 @@
 
 **Play LAN games with friends across the internet.** Pepsa is a Windows app written in Rust. Create a private room, share its name and password, and connect to a friend's virtual IPv4 address from your game.
 
-[Download 2.0.1 for Windows x64](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v2.0.1/Pepsa-2.0.1-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Luma-LAN/releases/tag/v2.0.1) · [Report a problem](https://github.com/whitesuns-eng/Luma-LAN/issues)
+[Download 2.0.1 for Windows x64](https://github.com/whitesuns-eng/Pepsa/releases/download/v2.0.1/Pepsa-2.0.1-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Pepsa/releases/tag/v2.0.1) · [Report a problem](https://github.com/whitesuns-eng/Pepsa/issues)
 
 **2.0.1 · Windows x64 · Russian interface · English guide**
 
 ## New in 2.0.1
 
-Luma LAN is now Pepsa. Exit the old app from the tray before starting Pepsa.exe. Keep your existing profile. The standalone update asset retains its legacy name for compatibility.
+Extract the ZIP and open `Pepsa.exe`. Exit any running instance from the tray first.
 
 - Open **••• → Центр связи** to inspect per-player paths, ping, jitter and probe loss.
 - Compare 30-second checks and export a local timeline. With recording and RTSS available, the timeline also shows frame rate changes.
-- Earlier relay protection for small UDP packets and shorter duplication after recovery. [Windows comparison with simulated outages](https://github.com/whitesuns-eng/Luma-LAN/actions/runs/53002751461).
+- Earlier relay protection for small UDP packets and shorter duplication after recovery. [Windows comparison with simulated outages](https://github.com/whitesuns-eng/Pepsa/actions/runs/53002751461).
 
 ## Automatic updates
 
@@ -34,7 +34,7 @@ Choose **Выход** from the tray to install a pending update. Closing the win
 
 ## Start a session
 
-1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Luma-LAN/releases/download/v2.0.1/Pepsa-2.0.1-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `Pepsa.exe`. Approve the Windows administrator prompt to create a virtual adapter.
+1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Pepsa/releases/download/v2.0.1/Pepsa-2.0.1-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `Pepsa.exe`. Approve the Windows administrator prompt to create a virtual adapter.
 2. One player selects **+ → Создать сеть** (Create network). Choose a nickname and room name of at least three characters each. Use a long, unique password and share it privately.
 3. Friends select **+ → Войти в сеть** (Join network) and enter the same room name and password. Keep the game server running even if the room coordinator changes.
 4. Start the game server on its virtual IP. Click the host's address in Pepsa to copy it. Use the game's direct connect option with that IP and the game port.
@@ -67,10 +67,10 @@ Install Rust stable with the MSVC toolchain, Visual Studio C++ Build Tools and t
 Maintainers can run this from any authenticated GitHub CLI session with write access, including a cloud shell. GitHub Actions runs the tests, builds the executable on Windows, checks the Wintun DLL against its SHA-256 digest and publishes the ZIP with a checksum file.
 
 ```sh
-gh workflow run release.yml --repo whitesuns-eng/Luma-LAN --ref main -f version=2.0.1
+gh workflow run release.yml --repo whitesuns-eng/Pepsa --ref main -f version=2.0.1
 ```
 
-The version must match Cargo.toml. Use a fresh release number for each publication. Existing release tags are not replaced. [Watch the build](https://github.com/whitesuns-eng/Luma-LAN/actions/workflows/release.yml).
+The version must match Cargo.toml. Use a fresh release number for each publication. Existing release tags are not replaced. [Watch the build](https://github.com/whitesuns-eng/Pepsa/actions/workflows/release.yml).
 
 ## Stability in 1.2.1
 
@@ -100,6 +100,6 @@ Advanced shows per-network session totals in MiB. Counters include Pepsa datagra
 
 ### Publisher setup
 
-Before a stable release, set the Actions variable LUMA_SIGNING_PUBLIC_KEY to the raw Ed25519 public key (64 lowercase hexadecimal characters). Configure LUMA_SIGNING_KEY as a GitHub Actions secret containing its PEM private key. Never paste the private key in chat or commit it. The manual release workflow only signs on main, verifies the key pair, and publishes the 64-byte .exe.sig alongside the Windows EXE. The signature covers the filename, an LF and the lowercase sha256: digest. This is separate from Windows Authenticode. Preview test keys are discarded.
+Configure the Ed25519 signing key and its public key in GitHub Actions before publishing.
 
 Inbound lists allow TCP/UDP service ports and matching reply tuples for 120 seconds. With filtering enabled, fragments and other IP protocols are dropped. Tests use synthetic traffic and loopback. Keep the operating system firewall enabled.
