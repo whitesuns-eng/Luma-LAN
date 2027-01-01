@@ -75,7 +75,7 @@ jobs:
           umask 077
           openssl genpkey -algorithm ED25519 -out "$RUNNER_TEMP/smoke.pem"
           export TEST_SIGNING_PUBLIC=$(openssl pkey -in "$RUNNER_TEMP/smoke.pem" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n\r')
-          file=LumaLAN-2.0.1-windows-x64.exe
+          file=Pepsa-2.0.2-windows-x64.exe
           hash=$(sha256sum scan/Pepsa.exe | cut -d' ' -f1)
           printf '%s\nsha256:%s' "$file" "$hash" > signature-input
           openssl pkeyutl -sign -inkey "$RUNNER_TEMP/smoke.pem" -rawin -in signature-input -out smoke.sig
@@ -127,12 +127,12 @@ jobs:
           Copy-Item driver/wintun/LICENSE.txt scan/Wintun-LICENSE.txt
           Copy-Item README.md scan/
           Copy-Item PREVIEW-2.0.md scan/
-          Compress-Archive scan/* Pepsa-2.0.1-windows-x64.zip
-          Write-Host "RESOURCE zip_bytes=$((Get-Item Pepsa-2.0.1-windows-x64.zip).Length)"
-          Get-FileHash Pepsa-2.0.1-windows-x64.zip | Format-List
+          Compress-Archive scan/* Pepsa-2.0.2-windows-x64.zip
+          Write-Host "RESOURCE zip_bytes=$((Get-Item Pepsa-2.0.2-windows-x64.zip).Length)"
+          Get-FileHash Pepsa-2.0.2-windows-x64.zip | Format-List
       - uses: actions/upload-artifact@v4
         with:
-          name: Pepsa-2.0.1
-          path: Pepsa-2.0.1-windows-x64.zip
+          name: Pepsa-2.0.2
+          path: Pepsa-2.0.2-windows-x64.zip
           compression-level: 0
           retention-days: 30

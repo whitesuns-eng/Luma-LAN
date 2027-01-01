@@ -1,14 +1,14 @@
 [Unit]
-Description=Luma LAN private relay and optional directory
+Description=Pepsa private relay and optional directory
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 DynamicUser=yes
-StateDirectory=luma-vps
-WorkingDirectory=/var/lib/luma-vps
-EnvironmentFile=-/etc/luma-vps.env
-ExecStart=/usr/local/bin/luma-vps
+StateDirectory=pepsa-vps
+WorkingDirectory=/var/lib/pepsa-vps
+EnvironmentFile=-/etc/pepsa-vps.env
+ExecStart=/usr/local/bin/pepsa-vps
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes

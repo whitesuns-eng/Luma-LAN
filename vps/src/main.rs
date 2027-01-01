@@ -91,17 +91,17 @@ async fn main()->Res<()>{
     println!("Directory ID {}",id.public());
     if env::args().nth(1).as_deref()==Some("--print-id"){return Ok(())}
     let mut users=allowed("members.txt")?;
-    let directory=match (env::var("LUMA_ROOM"),env::var("LUMA_PASSWORD")){
+    let directory=match (env::var("PEPSA_ROOM").or_else(|_|env::var("LUMA_ROOM")),env::var("PEPSA_PASSWORD").or_else(|_|env::var("LUMA_PASSWORD"))){
         (Ok(name),Ok(pass)) if name.trim().chars().count()>=3 && !pass.is_empty()=>Some(key(&name,&pass)),
         (Err(_),Err(_))=>None,
-        _=>return Err("Set both LUMA_ROOM and LUMA_PASSWORD or neither".into())
+        _=>return Err("Set both PEPSA_ROOM and PEPSA_PASSWORD or neither".into())
     };
     if directory.is_some(){users.insert(id.public());}
     let ids=Arc::new(users);
     let mut server=start_relay(3340,ids.clone()).await?;
     if let Some(k)=directory{
         let rules:Policy=if std::path::Path::new("policy.json").exists(){serde_json::from_slice(&fs::read("policy.json")?)?}else{
-            let owner=env::var("LUMA_OWNER")?.to_lowercase();if owner.len()!=64||!owner.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Expected device fingerprint".into())}
+            let owner=env::var("PEPSA_OWNER").or_else(|_|env::var("LUMA_OWNER"))?.to_lowercase();if owner.len()!=64||!owner.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Expected device fingerprint".into())}
             Policy{owner,..Default::default()}
         };
         let ep=endpoint(id,"http://127.0.0.1:3340".parse()?).await?;

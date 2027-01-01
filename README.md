@@ -4,11 +4,11 @@
 
 **Play LAN games with friends across the internet.** Pepsa is a Windows app written in Rust. Create a private room, share its name and password, and connect to a friend's virtual IPv4 address from your game.
 
-[Download 2.0.1 for Windows x64](https://github.com/whitesuns-eng/Pepsa/releases/download/v2.0.1/Pepsa-2.0.1-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Pepsa/releases/tag/v2.0.1) · [Report a problem](https://github.com/whitesuns-eng/Pepsa/issues)
+[Download 2.0.2 for Windows x64](https://github.com/whitesuns-eng/Pepsa/releases/download/v2.0.2/Pepsa-2.0.2-windows-x64.zip) · [Release notes and SHA-256](https://github.com/whitesuns-eng/Pepsa/releases/tag/v2.0.2) · [Report a problem](https://github.com/whitesuns-eng/Pepsa/issues)
 
-**2.0.1 · Windows x64 · Russian interface · English guide**
+**2.0.2 · Windows x64 · Russian interface · English guide**
 
-## New in 2.0.1
+## New in 2.0.2
 
 Extract the ZIP and open `Pepsa.exe`. Exit any running instance from the tray first.
 
@@ -34,7 +34,7 @@ Choose **Выход** from the tray to install a pending update. Closing the win
 
 ## Start a session
 
-1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Pepsa/releases/download/v2.0.1/Pepsa-2.0.1-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `Pepsa.exe`. Approve the Windows administrator prompt to create a virtual adapter.
+1. [Download the Windows ZIP](https://github.com/whitesuns-eng/Pepsa/releases/download/v2.0.2/Pepsa-2.0.2-windows-x64.zip). Extract the whole folder and keep `wintun.dll` next to `Pepsa.exe`. Approve the Windows administrator prompt to create a virtual adapter.
 2. One player selects **+ → Создать сеть** (Create network). Choose a nickname and room name of at least three characters each. Use a long, unique password and share it privately.
 3. Friends select **+ → Войти в сеть** (Join network) and enter the same room name and password. Keep the game server running even if the room coordinator changes.
 4. Start the game server on its virtual IP. Click the host's address in Pepsa to copy it. Use the game's direct connect option with that IP and the game port.
@@ -67,7 +67,7 @@ Install Rust stable with the MSVC toolchain, Visual Studio C++ Build Tools and t
 Maintainers can run this from any authenticated GitHub CLI session with write access, including a cloud shell. GitHub Actions runs the tests, builds the executable on Windows, checks the Wintun DLL against its SHA-256 digest and publishes the ZIP with a checksum file.
 
 ```sh
-gh workflow run release.yml --repo whitesuns-eng/Pepsa --ref main -f version=2.0.1
+gh workflow run release.yml --repo whitesuns-eng/Pepsa --ref main -f version=2.0.2
 ```
 
 The version must match Cargo.toml. Use a fresh release number for each publication. Existing release tags are not replaced. [Watch the build](https://github.com/whitesuns-eng/Pepsa/actions/workflows/release.yml).

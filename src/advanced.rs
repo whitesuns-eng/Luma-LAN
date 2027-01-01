@@ -153,7 +153,7 @@ impl App {
                         let mut draft=room.clone();draft.directory_id=p.directory.clone();
                         ui.ctx().copy_text(public_ids(&draft));p.feedback="Публичные ID скопированы для members.txt".into();
                     }
-                    ui.hyperlink_to("Инструкция","https://github.com/whitesuns-eng/Luma-LAN/tree/main/vps");
+                    ui.hyperlink_to("Инструкция","https://github.com/whitesuns-eng/Pepsa/tree/main/vps");
                 });
                 if !p.feedback.is_empty(){ui.small(&p.feedback);}
             });
@@ -220,7 +220,7 @@ impl App {
             }
         }
         if !s.incident.is_empty(){ui.label(format!("Последний сбой · {}",s.incident));}
-        ui.small("В памяти 15 минут. Снимки и журнал · %LOCALAPPDATA%\\LumaLAN\\Incidents\\events.log");
+        ui.small("В памяти 15 минут. Снимки и журнал · %LOCALAPPDATA%\\Pepsa\\Incidents\\events.log");
         if !s.peers.contains_key(&p.peer) {
             p.peer = s.peers.keys().copied().next().unwrap_or_default();
         }

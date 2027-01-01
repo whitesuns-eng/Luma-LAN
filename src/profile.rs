@@ -56,7 +56,7 @@ pub fn protect(mut bytes: Vec<u8>, save: bool) -> io::Result<Vec<u8>> {
 pub fn file() -> io::Result<PathBuf> {
     Ok(
         PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::Error::other("LOCALAPPDATA"))?)
-            .join("LumaLAN/profile.dat"),
+            .join("Pepsa/profile.dat"),
     )
 }
 

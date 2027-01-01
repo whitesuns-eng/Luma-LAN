@@ -162,8 +162,15 @@ impl App {
         }
     }
     fn start() -> Self {
-        let result = profile::file()
-            .and_then(fs::read)
+        let result = profile::file().and_then(|path|{
+            match fs::read(&path) {
+                Err(e) if e.kind()==io::ErrorKind::NotFound=>{
+                    let base=path.parent().and_then(|p|p.parent()).ok_or(e)?;
+                    fs::read(base.join("LumaLAN/profile.dat"))
+                }
+                other=>other
+            }
+        })
             .and_then(|v| profile::protect(v, false))
             .and_then(|d| Ok(serde_json::from_slice::<Settings>(&d)?));
         let msg = match &result {

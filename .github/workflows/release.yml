@@ -2,13 +2,13 @@ name: Windows release
 on:
   push:
     branches: [main]
-    paths: ['.github/publish-Pepsa-2.0.1']
+    paths: ['.github/publish-Pepsa-2.0.2']
   workflow_dispatch:
     inputs:
       version:
         description: Release number matching Cargo.toml
         required: true
-        default: '2.0.1'
+        default: '2.0.2'
         type: string
 permissions:
   contents: read
@@ -16,7 +16,7 @@ jobs:
   windows:
     if: github.ref == 'refs/heads/main'
     env:
-      VERSION: ${{ inputs.version || '2.0.1' }}
+      VERSION: ${{ inputs.version || '2.0.2' }}
       LUMA_SIGNING_PUBLIC_KEY: ${{ vars.LUMA_SIGNING_PUBLIC_KEY }}
     runs-on: windows-latest
     timeout-minutes: 35
@@ -32,7 +32,7 @@ jobs:
           if ($env:LUMA_SIGNING_PUBLIC_KEY -cnotmatch '^[a-f0-9]{64}$') { throw 'Configure the Ed25519 public key before releasing' }
           $pkg=(cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
           if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$' -or $pkg.version -ne $env:VERSION) { throw 'Version mismatch' }
-          if ((git hash-object docs/Pepsa.png) -ne 'c6eaea6954db141ac0784f9cbd960f43e1347c85' -and $env:VERSION -eq '2.0.1') { throw 'Incorrect logo' }
+          if ((git hash-object docs/Pepsa.png) -ne 'c6eaea6954db141ac0784f9cbd960f43e1347c85' -and $env:VERSION -eq '2.0.2') { throw 'Incorrect logo' }
           git ls-files
           rustc -Vv
           if (Test-Path target) { throw 'Expected fresh checkout' }
@@ -98,7 +98,7 @@ jobs:
 
   linux:
     env:
-      VERSION: ${{ inputs.version || '2.0.1' }}
+      VERSION: ${{ inputs.version || '2.0.2' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -119,9 +119,9 @@ jobs:
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           grep -Fx "version = \"$VERSION\"" Cargo.toml
-          test "$(target/release/luma-vps --print-id)" = "$(target/release/luma-vps --print-id)"
-          cp target/release/luma-vps .
-          tar czf Pepsa-VPS-$VERSION-linux-x64.tar.gz luma-vps README.md Caddyfile luma-vps.service Cargo.lock mirror.py MIRROR.md
+          test "$(target/release/pepsa-vps --print-id)" = "$(target/release/pepsa-vps --print-id)"
+          cp target/release/pepsa-vps .
+          tar czf Pepsa-VPS-$VERSION-linux-x64.tar.gz pepsa-vps README.md Caddyfile pepsa-vps.service Cargo.lock mirror.py MIRROR.md
           sha256sum Pepsa-VPS-$VERSION-linux-x64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
@@ -137,7 +137,7 @@ jobs:
       contents: write
       actions: read
     env:
-      VERSION: ${{ inputs.version || '2.0.1' }}
+      VERSION: ${{ inputs.version || '2.0.2' }}
     steps:
       - name: Fetch the tested package
         env:
@@ -149,8 +149,8 @@ jobs:
           gh run download "$GITHUB_RUN_ID" -n linux
           tar tzf "Pepsa-VPS-$VERSION-linux-x64.tar.gz"
           unzip -t "Pepsa-$VERSION-windows-x64.zip"
-          unzip -p "Pepsa-$VERSION-windows-x64.zip" Pepsa.exe > "LumaLAN-$VERSION-windows-x64.exe"
-          test -s "LumaLAN-$VERSION-windows-x64.exe"
+          unzip -p "Pepsa-$VERSION-windows-x64.zip" Pepsa.exe > "Pepsa-$VERSION-windows-x64.exe"
+          test -s "Pepsa-$VERSION-windows-x64.exe"
       - name: Sign version and Windows executable digest
         env:
           PRIVATE_PEM: ${{ secrets.LUMA_SIGNING_KEY }}
@@ -166,7 +166,7 @@ jobs:
           openssl pkey -in "$key" -pubout -out signing.pub
           actual=$(openssl pkey -pubin -in signing.pub -outform DER | xxd -p -c 100)
           test "$actual" = "302a300506032b6570032100$TRUSTED_PUBLIC_HEX"
-          file="LumaLAN-$VERSION-windows-x64.exe"
+          file="Pepsa-$VERSION-windows-x64.exe"
           hash=$(sha256sum "$file" | cut -d' ' -f1)
           printf '%s\nsha256:%s' "$file" "$hash" > signature-input
           openssl pkeyutl -sign -inkey "$key" -rawin -in signature-input -out "$file.sig"
@@ -182,11 +182,11 @@ jobs:
           echo "**[Download the full Windows x64 ZIP](https://github.com/$GH_REPO/releases/download/v$VERSION/Pepsa-$VERSION-windows-x64.zip)**" > notes.md
           cat >> notes.md <<'END'
 
-          **Luma LAN is now Pepsa.** Exit the previous client from the tray, extract the full ZIP into a separate directory and run Pepsa.exe with wintun.dll beside it. Saved rooms and settings stay in the same Windows profile. The signed standalone EXE retains its previous filename for automatic updates.
+          **Pepsa for Windows** — Exit the running client from the tray, extract the full ZIP into a new directory and launch Pepsa.exe. Keep wintun.dll beside it. Use the ZIP once for versions before 2.0.2. Future signed updates install through Pepsa.
 
           **Connection Center** — Inspect ping, jitter and probe loss, see the paths to each player, and compare 30-second checks. The local timeline can include RTSS frame rates when recording is enabled.
 
-          **Routing** — Earlier UDP protection during an outage, improved standby selection and shorter duplication after recovery. See the [controlled Windows comparison](https://github.com/whitesuns-eng/Luma-LAN/actions/runs/53002751461). Real-world results depend on both networks.
+          **Routing** — Earlier UDP protection during an outage, improved standby selection and shorter duplication after recovery. See the [controlled Windows comparison](https://github.com/whitesuns-eng/Pepsa/actions/runs/53002751461). Real-world results depend on both networks.
 
           **Privacy** — Peer relay is off by default. Trusted intermediaries can read forwarded UDP packets. Files require recipient approval and are saved as .bin without being opened.
 
@@ -194,9 +194,9 @@ jobs:
 
           **Updates** — The 1.5 updater checks the detached Ed25519 signature before staging an update. First installs and older updater versions still require trust in the initial download.
 
-          Russian UI · English guide · Administrator access required. The EXE has no Windows Authenticode signature. SHA256SUMS.txt covers the Windows files and Linux VPS archive. Trust only known peers. [Dependency review](https://github.com/whitesuns-eng/Luma-LAN/actions/runs/51753487672) includes unresolved advisories.
+          Russian UI · English guide · Administrator access required. The EXE has no Windows Authenticode signature. SHA256SUMS.txt covers the Windows files and Linux VPS archive. Trust only known peers. [Dependency review](https://github.com/whitesuns-eng/Pepsa/actions/runs/51753487672) includes unresolved advisories.
           END
-          gh release create "v$VERSION" Pepsa-VPS-*.tar.gz Pepsa-*.zip LumaLAN-*.exe LumaLAN-*.exe.sig SHA256SUMS.txt --target "$GITHUB_SHA" --title "Pepsa $VERSION" --notes-file notes.md
+          gh release create "v$VERSION" Pepsa-VPS-*.tar.gz Pepsa-*.zip Pepsa-*.exe Pepsa-*.exe.sig SHA256SUMS.txt --target "$GITHUB_SHA" --title "Pepsa $VERSION" --notes-file notes.md
       - name: Verify public downloads anonymously and check release metadata
         env:
           GH_TOKEN: ${{ github.token }}
@@ -204,13 +204,13 @@ jobs:
           set -euo pipefail
           mkdir public
           for ext in zip exe exe.sig; do
-            file="LumaLAN-$VERSION-windows-x64.$ext"
+            file="Pepsa-$VERSION-windows-x64.$ext"
             if [ "$ext" = zip ]; then file="Pepsa-$VERSION-windows-x64.zip"; fi
             curl --fail --silent --show-error -L --retry 5 --retry-all-errors --retry-delay 4 "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$file" -o "public/$file"
           done
           vps="Pepsa-VPS-$VERSION-linux-x64.tar.gz"
           curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$vps" -o "public/$vps"
           (cd public && sha256sum -c ../SHA256SUMS.txt)
-          file="LumaLAN-$VERSION-windows-x64.exe"
+          file="Pepsa-$VERSION-windows-x64.exe"
           hash=$(sha256sum "$file" | cut -d' ' -f1)
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e --arg tag "v$VERSION" --arg name "$file" --arg digest "sha256:$hash" '.tag_name==$tag and (.assets | any(.name==$name and .digest==$digest))'

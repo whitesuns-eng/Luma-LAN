@@ -105,7 +105,7 @@ impl Network{
             let mut f=self.files.lock().unwrap();
             if let Some((info,_))=&f.inbox{
                 ui.label(info);
-                ui.small("Только от доверенных людей. Файл сохранится в LocalAppData/LumaLAN/Received с расширением .bin.");
+                ui.small("Только от доверенных людей. Файл сохранится в LocalAppData/Pepsa/Received с расширением .bin.");
                 let ok=ui.button("Принять").clicked();
                 if ok||ui.button("Отклонить").clicked(){if let Some((_,tx))=f.inbox.take(){let _=tx.send(ok);}}
             }

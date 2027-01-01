@@ -11,8 +11,8 @@ import tempfile
 from urllib.request import urlopen
 
 PUBLIC = 'b10c4eb61664ade24f0c533945ba7d1d2150dea5999e9b552a60c5b182567a74'
-PAGES = 'https://whitesuns-eng.github.io/Luma-LAN/version.json'
-ROOT = 'https://github.com/whitesuns-eng/Luma-LAN/releases/download/'
+PAGES = 'https://whitesuns-eng.github.io/Pepsa/version.json'
+ROOT = 'https://github.com/whitesuns-eng/Pepsa/releases/download/'
 
 def read(url, limit):
     with urlopen(url, timeout=90) as response:
@@ -22,18 +22,14 @@ def read(url, limit):
     return data
 
 def sync(out):
-    try:
-        manifest = json.loads(read(PAGES, 65536))
-    except (OSError, ValueError):
-        manifest = json.loads(read(PAGES.replace('/Luma-LAN/', '/Pepsa/'), 65536))
+    manifest = json.loads(read(PAGES, 65536))
     tag = manifest['tag_name']
     if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag) or manifest['draft'] or manifest['prerelease']:
         raise ValueError('Not a stable release')
-    name = f'LumaLAN-{tag[1:]}-windows-x64.exe'
+    prefix = 'Pepsa' if tuple(map(int, tag[1:].split('.'))) >= (2,0,2) else 'LumaLAN'
+    name = f'{prefix}-{tag[1:]}-windows-x64.exe'
     asset, = manifest['assets']
     url = ROOT + tag + '/' + name
-    if asset['browser_download_url'] == url.replace('/Luma-LAN/', '/Pepsa/'):
-        url = asset['browser_download_url']
     if asset['name'] != name or asset['browser_download_url'] != url or asset['state'] != 'uploaded':
         raise ValueError('Invalid asset reference')
     out.mkdir(parents=True, exist_ok=True)

@@ -2,12 +2,12 @@
 
 Use Python 3 and OpenSSL 3 on Linux. Run as an unprivileged user with write access to a dedicated public directory. Keep the relay keys and policy outside the web root.
 
-    python3 mirror.py /srv/luma-public
+    python3 mirror.py /srv/pepsa-public
 
 Serve this directory over HTTPS. Example Caddy site (replace the hostname):
 
     updates.example.org {
-        root * /srv/luma-public
+        root * /srv/pepsa-public
         file_server
         header /version.json Cache-Control "no-cache"
     }

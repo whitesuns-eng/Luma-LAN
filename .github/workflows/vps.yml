@@ -26,12 +26,12 @@ jobs:
       - name: Check identity persistence and package
         run: |
           set -euo pipefail
-          test "$(target/release/luma-vps --print-id)" = "$(target/release/luma-vps --print-id)"
-          cp target/release/luma-vps .
-          tar czf Luma-VPS-1.5.2-linux-x64.tar.gz luma-vps README.md Caddyfile luma-vps.service Cargo.lock mirror.py MIRROR.md
-          sha256sum Luma-VPS-1.5.2-linux-x64.tar.gz
+          test "$(target/release/pepsa-vps --print-id)" = "$(target/release/pepsa-vps --print-id)"
+          cp target/release/pepsa-vps .
+          tar czf Pepsa-VPS-2.0.2-linux-x64.tar.gz pepsa-vps README.md Caddyfile pepsa-vps.service Cargo.lock mirror.py MIRROR.md
+          sha256sum Pepsa-VPS-2.0.2-linux-x64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
-          name: Luma-VPS-1.5.2
-          path: vps/Luma-VPS-1.5.2-linux-x64.tar.gz
+          name: Pepsa-VPS-2.0.2
+          path: vps/Pepsa-VPS-2.0.2-linux-x64.tar.gz
           retention-days: 30

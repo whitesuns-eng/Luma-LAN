@@ -4,8 +4,8 @@ use std::{path::Path, sync::mpsc, time::Instant, io::Write};
 use std::os::windows::{ffi::OsStrExt,fs::OpenOptionsExt};
 
 pub const VERSION:&str=env!("CARGO_PKG_VERSION");
-const API:&str="https://api.github.com/repos/whitesuns-eng/Luma-LAN/releases/latest";
-const ROOT:&str="https://github.com/whitesuns-eng/Luma-LAN/releases/download";
+const API:&str="https://api.github.com/repos/whitesuns-eng/Pepsa/releases/latest";
+const ROOT:&str="https://github.com/whitesuns-eng/Pepsa/releases/download";
 const MAX:usize=80*1024*1024;
 type ResultT<T>=Result<T,&'static str>;
 
@@ -25,13 +25,17 @@ fn version(s:&str)->Option<[u32;3]> {
     parts.next().is_none().then_some(nums)
 }
 
+fn asset_name(v:&str)->String{
+    let prefix=if version(v)<Some([2,0,2]){"LumaLAN"}else{"Pepsa"};
+    format!("{prefix}-{v}-windows-x64.exe")
+}
 fn select(r:Release,current:&str)->ResultT<Option<(String,Asset)>>{
     if r.draft || r.prerelease {return Ok(None)}
     let v=r.tag_name.strip_prefix('v').ok_or("Неизвестный тег")?;
     if version(v).ok_or("Некорректный номер релиза")? <= version(current).ok_or("Ошибка версии")? {return Ok(None)}
-    let name=format!("LumaLAN-{v}-windows-x64.exe");
+    let name=asset_name(v);
     let a=r.assets.into_iter().find(|a|a.name==name).ok_or("В релизе отсутствует файл обновления")?;
-    if ![ROOT,"https://github.com/whitesuns-eng/Pepsa/releases/download"].iter().any(|base|a.browser_download_url==format!("{base}/v{v}/{name}")) || a.state!="uploaded" || !(1024..=MAX).contains(&a.size) {
+    if a.browser_download_url!=format!("{ROOT}/v{v}/{name}") || a.state!="uploaded" || !(1024..=MAX).contains(&a.size) {
         return Err("Недопустимый файл релиза");
     }
     if !a.digest.as_deref().and_then(|d|d.strip_prefix("sha256:")).is_some_and(|s|s.len()==64&&s.bytes().all(|c|c.is_ascii_hexdigit())){
@@ -56,7 +60,7 @@ fn trusted(url:&reqwest::Url)->bool{
     url.scheme()=="https" && url.port_or_known_default()==Some(443) &&
     matches!(url.host_str(),Some("github.com"|"release-assets.githubusercontent.com"|"objects.githubusercontent.com"))
 }
-const PAGES:&str="https://whitesuns-eng.github.io/Luma-LAN/version.json";
+const PAGES:&str="https://whitesuns-eng.github.io/Pepsa/version.json";
 type Progress=std::sync::Arc<std::sync::atomic::AtomicU8>;
 use std::sync::atomic::Ordering as ProgressOrder;
 #[derive(Debug)]
@@ -108,7 +112,7 @@ fn verify_update(pubhex:&str,version:&str,data:&[u8],sig:&[u8])->ResultT<()>{
     if pubhex.len()!=64 || !pubhex.bytes().all(|c|c.is_ascii_hexdigit()) {return Err("Нет ключа издателя. Автоустановка отключена")}
     let mut key=[0u8;32];
     for (i,b) in key.iter_mut().enumerate(){*b=u8::from_str_radix(&pubhex[2*i..2*i+2],16).map_err(|_|"Неверный ключ")?;}
-    let message=format!("LumaLAN-{version}-windows-x64.exe\n{}",hash(data));
+    let message=format!("{}\n{}",asset_name(version),hash(data));
     ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519,key)
         .verify(message.as_bytes(),sig).map_err(|_|"Подпись обновления недействительна")
 }
@@ -170,7 +174,7 @@ async fn package(c:&reqwest::Client,version:String,a:Asset,url:&str,progress:&Pr
     verify_update(public,&version,&data,&signature)?;
     let mut previous=Vec::new();
     if version!=VERSION{
-        let prior=format!("LumaLAN-{VERSION}-windows-x64.exe.sig");
+        let prior=format!("Pepsa-{VERSION}-windows-x64.exe.sig");
         let prior_url=if url.starts_with(ROOT){format!("{ROOT}/v{VERSION}/{prior}")}else{format!("{}/{prior}",url.rsplit_once('/').unwrap().0)};
         if let Ok(sig)=fetch(c,&prior_url,64,"Подпись предыдущей версии",None).await{
             if let Some(old)=std::env::current_exe().ok().and_then(|f|fs::read(f).ok()){
@@ -213,7 +217,7 @@ async fn check(current:&str,progress:Progress)->Result<Option<Package>,Failure>{
 }
 async fn check_using(current:&str,progress:Progress,api:&str)->Result<Option<Package>,Failure>{
     let client=client()?;
-    let Some((version,a))=(match lookup(&client,PAGES,api,current).await{Ok(v)=>Ok(v),Err(_)=>lookup(&client,"https://whitesuns-eng.github.io/Pepsa/version.json",api,current).await})? else{return Ok(None)};
+    let Some((version,a))=lookup(&client,PAGES,api,current).await? else{return Ok(None)};
     let url=a.browser_download_url.clone();
     package(&client,version,a,&url,&progress).await.map(Some)
 }
@@ -234,8 +238,8 @@ fn install(exe:&Path,p:&Package)->ResultT<PathBuf>{
 fn swap_checked(exe:&Path,p:&Package,verify:impl FnOnce(&Path)->bool)->ResultT<PathBuf>{
     validate(&p.data,&p.digest)?;
     let id=device::code();
-    let staging=exe.with_file_name(format!(".luma-{id}.tmp"));
-    let backup=exe.with_file_name(format!("LumaLAN-{VERSION}-{}.bak",&id[..8]));
+    let staging=exe.with_file_name(format!(".pepsa-{id}.tmp"));
+    let backup=exe.with_file_name(format!("Pepsa-{VERSION}-{}.bak",&id[..8]));
     let mut file=fs::OpenOptions::new().create_new(true).write(true).share_mode(0).open(&staging)
         .map_err(|_|"Нет доступа к папке приложения")?;
     let result=(||->ResultT<()>{
@@ -248,13 +252,13 @@ fn swap_checked(exe:&Path,p:&Package,verify:impl FnOnce(&Path)->bool)->ResultT<P
         validate(&bytes,&p.digest)?;
         move_new(exe,&backup).map_err(|_|"Не удалось сохранить предыдущую версию")?;
         if move_new(&staging,exe).is_err(){
-            move_new(&backup,exe).map_err(|_|"Восстанови файл LumaLAN-*.bak в папке приложения")?;
+            move_new(&backup,exe).map_err(|_|"Восстанови файл Pepsa-*.bak в папке приложения")?;
             return Err("Обновление отменено, предыдущая версия сохранена");
         }
         if !verify(exe){
             drop(reader);
             if exe.exists(){move_new(exe,&staging).map_err(|_|"Не удалось убрать повреждённое обновление")?;}
-            move_new(&backup,exe).map_err(|_|"Восстанови файл LumaLAN-*.bak")?;
+            move_new(&backup,exe).map_err(|_|"Восстанови файл Pepsa-*.bak")?;
             return Err("Проверка после установки не пройдена. Возвращена предыдущая версия")
         }
         Ok(())
@@ -268,7 +272,7 @@ fn swap_checked(exe:&Path,p:&Package,verify:impl FnOnce(&Path)->bool)->ResultT<P
 #[derive(Serialize,Deserialize)]
 struct Receipt{old:String,new:String,backup:String,digest:String,signature:Vec<u8>}
 fn marker(exe:&Path,n:u8)->PathBuf{
-    exe.with_extension(format!("luma-boot-{n}"))
+    exe.with_extension(format!("pepsa-boot-{n}"))
 }
 fn acknowledge(exe:&Path){
     for n in 0..=2{let _=fs::remove_file(marker(exe,n));}
@@ -287,7 +291,7 @@ fn boot(exe:&Path,public:&str,current:&str)->Option<bool>{
     if fs::metadata(&path).ok()?.len()>8192{return None}
     let r:Receipt=serde_json::from_slice(&profile::protect(fs::read(&path).ok()?,false).ok()?).ok()?;
     if r.new!=current||version(&r.old)?>=version(current)?||hash(&fs::read(exe).ok()?)!=r.digest{return None}
-    let id=r.backup.strip_prefix(&format!("LumaLAN-{}-",r.old))?.strip_suffix(".bak")?;
+    let id=r.backup.strip_prefix(&format!("Pepsa-{}-",r.old))?.strip_suffix(".bak")?;
     if id.len()!=8||!id.bytes().all(|c|c.is_ascii_hexdigit()){return None}
     if n<2 {move_new(&path,&marker(exe,n+1)).ok()?;return Some(false)}
     let backup=exe.with_file_name(&r.backup);
@@ -296,13 +300,13 @@ fn boot(exe:&Path,public:&str,current:&str)->Option<bool>{
     verify_update(public,&r.old,&data,&r.signature).ok()?;
     let digest=hash(&data);
     install(exe,&Package{data,digest,version:r.old,previous:vec![]}).ok()?;
-    let _=fs::remove_file(exe.with_extension("luma-failed"));
-    let _=move_new(&path,&exe.with_extension("luma-failed"));
+    let _=fs::remove_file(exe.with_extension("pepsa-failed"));
+    let _=move_new(&path,&exe.with_extension("pepsa-failed"));
     Some(true)
 }
 fn failed_build(digest:&str)->bool{
     let Ok(exe)=std::env::current_exe() else{return false};
-    let path=exe.with_extension("luma-failed");
+    let path=exe.with_extension("pepsa-failed");
     if !fs::metadata(&path).is_ok_and(|v|v.len()<=8192){return false}
     fs::read(path).ok().and_then(|b|profile::protect(b,false).ok())
         .and_then(|data|serde_json::from_slice::<Receipt>(&data).ok()).is_some_and(|r|r.digest==digest)
@@ -320,12 +324,12 @@ fn signed_crash_recovery(){
     use ring::signature::KeyPair;
     let dir=std::env::temp_dir().join(device::code());
     fs::create_dir(&dir).unwrap();
-    let exe=dir.join("LumaLAN.exe");
+    let exe=dir.join("Pepsa.exe");
     let old=fs::read(std::env::current_exe().unwrap()).unwrap();
     let mut data=old.clone();data.push(0);
     let key=crate::policy::device_key(&[70;32]);
     let public=crate::policy::hex(key.public_key().as_ref());
-    let sig=key.sign(format!("LumaLAN-{VERSION}-windows-x64.exe\n{}",hash(&old)).as_bytes());
+    let sig=key.sign(format!("Pepsa-{VERSION}-windows-x64.exe\n{}",hash(&old)).as_bytes());
     fs::write(&exe,&old).unwrap();
     let p=Package{version:"99.0.0".into(),digest:hash(&data),data,previous:sig.as_ref().to_vec()};
     let backup=install(&exe,&p).unwrap();arm(&exe,&backup,&p).unwrap();
@@ -515,6 +519,7 @@ mod tests{
     }
     #[test]
     fn signatures_bind_content_and_version(){
+        assert_eq!(asset_name("2.0.2"),"Pepsa-2.0.2-windows-x64.exe");
         use ring::signature::KeyPair;
         let key=crate::policy::device_key(&[42;32]);let public=crate::policy::hex(key.public_key().as_ref());
         let signed=key.sign(format!("LumaLAN-1.5.0-windows-x64.exe\n{}",hash(b"payload")).as_bytes());
@@ -552,7 +557,7 @@ mod tests{
     fn staged_update_and_backup(){
         let dir=std::env::temp_dir().join(device::code());
         fs::create_dir(&dir).unwrap();
-        let exe=dir.join("LumaLAN.exe");
+        let exe=dir.join("Pepsa.exe");
         fs::write(&exe,b"previous").unwrap();
         let data=fs::read(std::env::current_exe().unwrap()).unwrap();
         let mut package=Package{previous:vec![],version:"9.0.0".into(),digest:hash(b"wrong"),data};
